@@ -1,0 +1,2592 @@
+/* 四套预设主题（F1 / A6）。默认深灰 = 2.1.0 旧壳的默认配色，所以不写 data-theme 也是它。
+   颜色只有这一份：主进程只镜像了 --bg / --panel / 窗口控件符号色（给窗口底色和标题栏用），
+   门禁会拿 win.getBackgroundColor() 和 computed --bg 对账，不一致就是「启动会闪一帧」。
+   --stage-a/-b 是画布底色，--chk-a/-b 是透明区棋盘格；两者都必须在 JS 里跟着主题重建缓存。 */
+:root,
+:root[data-theme="dark"] {
+  --bg: #16171b;
+  --panel: #1b1d22;
+  /* 焦点环颜色（P1-59）：仍然是 accent 系，但**掺了一点白**。
+     纯 accent 在深色主题下画出来只有 3.2:1 左右：环只有 2 px，截图里没有一个像素是
+     100% 覆盖，量到的环色是 accent 与底色 55~65% 的混色，亮度掉到 0.14 —— 判据
+     `a11y/focus-ring` 量到 2.85:1（要求 ≥3），p95 也压在线上。掺 38% 白之后混色仍有
+     5.8:1，肉眼上仍是同一个蓝，只是更亮一档。
+     浅色主题不掺（见下面 light 块）：深蓝在白底上本来就够，掺白只会变糊。 */
+  --ring: color-mix(in srgb, var(--accent) 62%, #fff);
+  --line: #2a2d35;
+  --text: #d7dbe2;
+  --dim: #8b929e;
+  --accent: #4c9aff;
+  --btn: #262a33;
+  --cell: #101116;
+  --stage-a: #131418;
+  --stage-b: #1a1b20;
+  --chk-a: #2c2f38;
+  --chk-b: #1f2128;
+  --shadow: rgba(0, 0, 0, .55);
+  --hint-bg: rgba(20, 22, 28, .92);
+}
+:root[data-theme="midnight"] {
+  --bg: #0f1521;
+  --panel: #141c2b;
+  --line: #22314a;
+  --text: #ccd8ea;
+  --dim: #7e8ea8;
+  --accent: #58a6ff;
+  --btn: #1c2637;
+  --cell: #0a0f18;
+  --stage-a: #0c111c;
+  --stage-b: #121a28;
+  --chk-a: #263447;
+  --chk-b: #1a2436;
+  --shadow: rgba(0, 0, 0, .6);
+  --hint-bg: rgba(14, 20, 31, .93);
+}
+:root[data-theme="warm"] {
+  --bg: #1a1613;
+  --panel: #201b16;
+  --line: #352c23;
+  --text: #e7d9c8;
+  --dim: #a18c76;
+  --accent: #e0a458;
+  --btn: #2b241c;
+  --cell: #12100d;
+  --stage-a: #171310;
+  --stage-b: #1f1a15;
+  --chk-a: #3b2f24;
+  --chk-b: #2a211a;
+  --shadow: rgba(0, 0, 0, .55);
+  --hint-bg: rgba(26, 22, 18, .93);
+}
+/* 浅色：dim 特意压到 #5f6672 —— 原来的 #69707c 在 #f2f3f6 上对比度只有 4.49，
+   12px 的状态栏文字会糊。门禁有一条对比度断言，这条不是凭感觉调的。 */
+:root[data-theme="light"] {
+  --bg: #f2f3f6;
+  --panel: #ffffff;
+  /* 浅色不掺白：深蓝环画在白底上本来就是 5:1 上下，掺白只会让它在白底上变糊。 */
+  --ring: var(--accent);
+  --line: #d7dbe2;
+  --text: #24282f;
+  --dim: #5f6672;
+  --accent: #1a6fe0;
+  --btn: #eef0f4;
+  --cell: #f7f8fa;
+  --stage-a: #e9ebef;
+  --stage-b: #e1e4ea;
+  --chk-a: #ffffff;
+  --chk-b: #dfe3e9;
+  --shadow: rgba(16, 22, 32, .18);
+  --hint-bg: rgba(255, 255, 255, .96);
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body {
+  background: var(--bg); color: var(--text);
+  font: 13px/1.5 "Microsoft YaHei UI", "Segoe UI", sans-serif;
+  overflow: hidden;
+  /* 整窗**不**设 drag。以前这里是 drag，画布就成了「标题栏」：
+     系统不接受往那里拖文件（光标是禁止符），画布上的左键拖动也被窗口拖动吃掉。
+     拖动区只留顶栏一条（见 #bar）。 */
+}
+#root { display: flex; flex-direction: column; height: 100%; }
+#bar, #status {
+  display: flex; align-items: center; gap: 10px;
+  padding: 0 12px; background: var(--panel);
+}
+/* 顶栏当标题栏用：空白处可拖动窗口，按钮各自 no-drag（见下） */
+/* 界面缩放后工具栏会放不下（150% 时 18 个按钮里 4 个被推出窗口，且原来没有滚动条 —— 
+   这是个真的死角：低视力用户为了看清字而放大，结果够不到「1:1 / 锁定」）。
+   所以允许横向滚动：溢出时可滚，不溢出时不出现滚动条。
+   为什么不让它换行：顶栏高度写死 40px，换行会把它撑高，画布尺寸跟着变（previewEdge 也会跟着变）。 */
+#bar {
+  height: 40px; border-bottom: 1px solid var(--line);
+  -webkit-app-region: drag;
+  /* 工具栏放不下时允许横滚。两个来源都会让它放不下：
+     ① 界面放大（150% 时 18 个按钮里有 4 个被推出窗口 —— 低视力用户为了看清字而放大，
+        却够不到「1:1 / 锁定」，那是死角）；
+     ② 窗口本来就窄（按钮不参与收缩：缩了会把「打开」拆成两行，见上面 2026-11-29 那条）。
+     溢出才出现滚动条，装得下时不会有 —— 默认 1400 宽的窗口下看不见它。 */
+  overflow-x: auto; overflow-y: hidden;
+  scrollbar-width: thin;
+}
+#bar::-webkit-scrollbar { height: 6px; }
+#bar::-webkit-scrollbar-thumb { background: var(--line); border-radius: 3px; }
+#bar::-webkit-scrollbar-track { background: transparent; }
+#barPad { flex: 0 0 150px; }
+/* 顶栏分组（2026-12-04 排版重做）：打开类 / 编辑类 / 缩放类三段，
+   避免六个按钮同权重平铺，用户扫一眼分不出「打开」和「导出」是两类事。 */
+#bar .grp { display: flex; align-items: center; gap: inherit; flex: 0 0 auto; }
+/* 图标：15px，和 13px 的字同一视觉重量。只做「一眼分辨」，不做装饰。 */
+#bar button .bi { width: 15px; height: 15px; margin-right: 6px; vertical-align: -2.5px; opacity: .92; }
+#bar button.iconly { padding: 4px 7px; }
+#bar button.iconly .bi { margin-right: 0; }
+/* 无文档时「保存/导出」必须看得出按不了：不是隐藏，而是灰掉 —— 隐藏会让用户
+   以为功能没了，灰掉才说明「先打开一张图」。 */
+#bar button:disabled { opacity: .45; cursor: default; border-color: var(--line); color: var(--dim); }
+#bar button:disabled:hover { border-color: var(--line); }
+/* 文件名：13.5px + 最大宽度。原来 13px、无上限，长名字把右侧信息全挤没了。 */
+#name { color: var(--text); font-size: 13.5px; max-width: 38vw; }
+/* 文件名旁的「已修改」小圆点（P1：改了却没有脏标记，用户以为原图坏了）。 */
+#dirty { display: none; color: var(--accent); font-size: 15px; line-height: 1; margin-left: 5px; flex: 0 0 auto; }
+#dirty.on { display: inline; }
+/* 状态栏也能拖窗口：无边框窗口只有顶栏一条能拖，全屏时顶栏还会收起，
+   鼠标停在底部时想挪窗口就没地方抓了。代价是状态栏不再接收文件拖放
+   （它只有 26px，落点几乎总在画布上）—— 画布仍是唯一落点。
+   里面的翻页/列表按钮各自 no-drag（见 #status .nav）。 */
+/* 状态栏（2026-12-04 重做）：26 → 30px。
+ * 旧状态栏的主体是「首帧 16ms（读 7 / 解 2 / 屏 6）」这类开发指标，而用户真正要的
+ * 「这是哪个文件夹的第几张、多大、几 MB」一个都没有。现在把性能指标收进 #timing
+ * （默认不显示，设置里「诊断信息」打开才出现），正文改成路径 / 位置 / 尺寸 / 体积。
+ * 高度加 4px 是为了 ‹ › 能到 26px（26 的栏里塞 24 的按钮，是全窗口最小的点击目标）。 */
+#status {
+  height: 30px; border-top: 1px solid var(--line); color: var(--dim);
+  font-size: 12px; -webkit-app-region: drag;
+}
+#spacer { flex: 1; min-width: 0; }
+/* 模式标签：比正文小一号、描边药丸。用颜色区分两种视图（工作台=主色），
+   纯文字的话在 30px 的栏里和「就绪 / 全部 56 张」混成一排，扫视时看不见。 */
+/* 高度 19 = 17 的行高 + 上下各 1px 描边：写 17 时 border-box 的内容盒只剩 15，
+   行盒 17 装不进去，a11y/scale 量到「stMode 竖切 2px」。 */
+#stMode {
+  flex: 0 0 auto; padding: 0 7px; height: 19px; line-height: 17px;
+  border: 1px solid var(--line); border-radius: 999px;
+  font-size: 10.5px; letter-spacing: .04em; color: var(--dim);
+  -webkit-app-region: no-drag;
+}
+body.gridmode #stMode { color: var(--accent); border-color: var(--accent); }
+/* P2-15：单张浏览时这颗药丸没有信息量（「预览」= 非工作台），收起来把宽度还给尺寸/体积。
+   用属性选择器压 display —— flex 容器里的 hidden 只靠 UA 规则挡不住作者样式。 */
+#status #stMode[hidden] { display: none !important; }
+/* 文件名与「源图 5781 × 7680 · 预览 944×1254」这类说明是**可以牺牲**的：
+   窗口窄的时候先给它们省略号，别去挤按钮。以前没有这条，flex 会把按钮压到
+   比文字还窄，「打开」被拆成上下两行「打/开」，「适应」拆成「适/应」——
+   缩到最小宽度（980）时整条工具栏看着像坏掉了（用户 2026-11-29 的截图）。 */
+#name, #info {
+  min-width: 0; flex: 0 1 auto;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+#name { color: var(--text); }
+#info { color: var(--dim); font-variant-numeric: tabular-nums; }
+/* 这里只写 #bar button，**不再逐个列 id**。
+   枚举 id 已经在同一件事上漏过两次：#zfill 掉回浏览器默认按钮样式（深色主题里一块浅灰），
+   F4 的「旋转」和 F10 的「保存」则整个落在拖拽区里 —— 顶栏是 -webkit-app-region: drag，
+   子元素不显式声明 no-drag 就被系统当成窗口拖动区，鼠标按下去变成拖窗口，点击事件
+   根本不会到页面。表现是按钮看着正常、点了一点反应没有（2026-11-30 用户现场「我点不动」）。
+   顶栏里除了这些按钮没有别的东西，所以按元素选，加按钮就不用再改这份样式。 */
+#bar button {
+  -webkit-app-region: no-drag;
+  background: var(--btn); color: var(--text);
+  border: 1px solid var(--line); border-radius: 6px;
+  padding: 4px 12px; font: inherit; cursor: pointer;
+  /* 按钮永远一行、永远不缩：文字被拆成两行是布局事故，不是「紧凑」。
+     挤不下时该让位的 #name / #info（见上）。 */
+  white-space: nowrap; flex: 0 0 auto;
+}
+
+/* 恢复提示条（F11 第三轮）。位置在顶栏之下、画布之上：
+ * 不压在画布上（会挡住用户正在看的那张图），也不做成 toast（3 秒就走，而这里要用户做决定）。
+ * 用 --accent 左边线而不是整条高亮：它是一条**待办**，不是错误。 */
+#rec {
+  display: flex; align-items: center; gap: 10px;
+  padding: 7px 12px; font-size: 13px;
+  background: var(--panel); color: var(--text);
+  border-bottom: 1px solid var(--line);
+  border-left: 3px solid var(--accent);
+}
+#rec[hidden] { display: none; }
+#recText { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#rec button {
+  background: var(--btn); color: var(--text);
+  border: 1px solid var(--line); border-radius: 6px;
+  padding: 3px 12px; font: inherit; cursor: pointer; white-space: nowrap; flex: 0 0 auto;
+}
+#rec button:hover { border-color: var(--accent); }
+/* 恢复按钮是主操作：底色用强调色，和「丢弃」分开，免得手指滑一下把编辑丢掉 */
+#recDo { background: var(--accent); color: #fff; border-color: transparent; }
+
+/* 窄窗口再把间距收紧一档（F8 加「扫描」按钮之后撞上的）。
+ *
+ * 顶栏在 982px 处原本只剩 ~14px 余量（20 个子元素 × 10px 间距 = 190px 间距），
+ * 再加一个按钮就溢出 47px —— 判据 entry/bar-narrow 直接红（`scrollWidth > clientWidth`），
+ * 表现是右侧按钮被裁掉。
+ *
+ * 修法选「收间距」而不是「缩按钮」：按钮的 padding 是 4px 12px，再缩手指就不好点了；
+ * 而间距 10 → 5 一次省 19×5 = 95px，够用且不影响可点面积。
+ * 断点 1040 是量出来的：1100 时还余 70px，不需要动；980（窗口最小宽度）必须生效。 */
+/* 窄窗收间距。
+ *
+ * 口径变更记录（2026-12-01，F10）：断点从 1040 提到 1100，并补一条「收按钮内边距」。
+ *   原因是一个**真回归**：F9 加了「抠图」按钮（52px + gap），980px 下顶栏从
+ *   「刚好不溢出」变成 **溢出 15px**，而 F9 收尾只跑了 matte 组、没跑全量，
+ *   这条一直没红（d108 是 F8 时期的绿，当时还没有这个按钮）。
+ *   只收 gap 不够了：18 个按钮，padding 从 12 收到 8 每边，一共省 144px，
+ *   既不换行也不改可点性（高度不变），比「窄窗藏功能按钮」诚实。
+ *   1100 这个断点是量出来的：1100px 时余量正好 0（gap 还是 10px 的情况下）。
+ */
+@media (max-width: 1100px) {
+  #bar { gap: 5px; }
+  #bar button { padding-left: 8px; padding-right: 8px; }
+  /* 胶囊里五格各收 3px：窄窗先收「按钮内部空气」，不动字号也不藏按钮。 */
+  #bar #zseg > button { padding-left: 6px; padding-right: 6px; }
+  /* 窄窗先牺牲图标和预览尺寸说明：它们都是「锦上添花」，
+     按钮文字和可点面积不能牺牲（980px 是窗口最小宽度）。 */
+  #bar button .bi { display: none; }
+  #info { display: none; }
+  #name { max-width: 30vw; }
+  /* 翻页胶囊收 2px/格：24 的最小点击宽度只在「够得着」的时候有意义，
+     980px 下先保住「顶栏不溢出」——溢出会把右侧按钮整块裁掉，那才是真的够不着。 */
+  #bar #pager .pg { width: 22px; }
+}
+/* hover 一次写全，不再逐个列 id：以前这份列表里漏了 #zfill，
+   于是「填满」是全工具栏唯一悬停没反馈的按钮，看着像坏了。
+   用 accent（和「适应」一样变蓝）—— 用户拿它当「这个按钮活着」的信号。
+   「选中」靠 #bar button.on 的配色 + 「锁定」的填色底区分，不靠 hover 让位。 */
+#bar button:hover { border-color: var(--accent); }
+/* 焦点环自己画，但**只在 Tab 导航时**画。
+   默认焦点环取的是 Windows 系统强调色（有人设成黄色/金色），鼠标点过之后还留在按钮上。
+   只靠 :focus-visible 不够：它判的是「最近一次交互」，鼠标点完按钮再按一次方向键切图，
+   模态就翻成键盘，骑在按钮上的焦点立刻点亮成一圈 2px 蓝环 —— 看着就是
+   「适应和宽度同时选中了」「锁定框又变亮了」（2026-11-29 用户两次报的都是这一条）。
+   所以不用它猜，main.ts 在 Tab 时才给 body 加 .kb，指针按下就摘掉。
+   注意这里故意写成 body.kb button:focus 而不是 :focus-visible —— 后者本身就是那个
+   会随交互模态变来变去的量，拿它当判据等于把不确定性留在样式里。 */
+button:focus { outline: none; }
+/* 2026-12-01（P1-59）：原来这条只管 button，于是输入框/下拉/菜单项在键盘态**没有环**
+   （输入框只把 1px 边框从 --line 换成 accent —— 那是「边框变亮」，不是焦点指示：
+   它在浅色主题下跟 hover 完全同形，读屏之外的键盘用户分不出「焦点在哪」）。
+   现在扩到所有可聚焦控件，并且：
+     ① 环画在外面（offset 2px），不挤占控件内部、也不会被 overflow:hidden 裁掉；
+     ② 仍然是「只在 Tab 导航时画」（body.kb 由 main.ts 在 Tab 时加、指针按下时摘），
+        这条是 2026-11-29 用户两次报「按钮莫名发蓝」之后定的，不改。
+   判据 a11y/focus-ring 逐控件量「焦点前后像素差」与「环对相邻底色对比度」。
+   宽度 2.5 而不是 2：界面缩放到 80% 时计算值是 2 × 0.8 = 1.6 CSS px，
+   在 dpr 1.25 的屏上正好压在 2 个设备像素的边界上，斜坡像素常常只有 1 个
+   超过像素差阈值，判据就量到「环只有 1px 厚」。2.5 在 80% 下是 2.0 CSS px，
+   给足余量的同时视觉上仍是一条细环（2.5 与 2 的差别只有半个像素）。 */
+body.kb :focus { outline: 2.5px solid var(--ring); outline-offset: 2px; }
+/* 缩放组胶囊（2026-12-06 R3）：五颗按钮共用一条外框，读作「一个五档开关」。
+   为什么保留每条按钮 1px transparent 边框：顶栏其它按钮靠「悬停变蓝边」表达「活着」，
+   门禁 status/bar 的 hover 判据读的正是 borderTopColor。胶囊里把边框设成 0 的话，
+   这几个按钮就变成整个顶栏唯一悬停没反馈的一排（看着像坏了）；transparent 边框既
+   不画出线、又保住了那条判据与点击盒（border-box）。
+   分隔线改用 inset box-shadow：它不占盒宽，五格在 980px 下不会比原来宽出 4px。
+   **不写 overflow:hidden**：胶囊要裁圆角，可焦点环画在元素外面（offset 2px），
+   一裁就整圈没了（a11y/focus-ring 实测「环只有 0px 厚」—— 键盘用户在这五颗上
+   看不见焦点）。圆角改成给首尾两格：视觉一样圆，环能画出来。
+   每格底色写 var(--btn) 而不是 transparent：胶囊本身就是这块底色，看着没差别，
+   但门禁 entry/lock-state 判「取消锁定后底色要回到普通按钮色」——
+   transparent 在它眼里就是「没回来」（实测红过）。 */
+#zseg {
+  display: inline-flex; align-items: stretch; flex: 0 0 auto;
+  background: var(--btn); border: 1px solid var(--line); border-radius: 6px;
+}
+#bar #zseg > button {
+  border: 1px solid transparent; border-radius: 0; background: var(--btn);
+  padding: 4px 9px; font-size: 12px;
+}
+#bar #zseg > button:first-child { border-top-left-radius: 5px; border-bottom-left-radius: 5px; }
+#bar #zseg > button:last-child { border-top-right-radius: 5px; border-bottom-right-radius: 5px; }
+#bar #zseg > button + button { box-shadow: inset 1px 0 0 var(--line); }
+#bar #zseg > button:hover { border-color: var(--accent); }
+/* 选中档：浅填色就够（胶囊里已经有分隔线，再画一圈 accent 边会像「按下去了」）。
+   锁定的实底仍在 #bar #zlock.on 里，比这层更重，两者不打架。 */
+#bar #zseg > button.on {
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  border-color: var(--accent); color: var(--accent);
+}
+/* 翻页胶囊（R3）：‹ 10 / 15 ›。宽度 24 而不是 22：状态栏那条判据要求点击目标 ≥24×24，
+   22 宽会让它红 —— 而「为了过判据把判据放宽」不如「把目标做大」，24 在 26 高的胶囊里
+   正好是一格方窗（‹ › 是 14px 字形，四周留 5px）。 */
+#pager {
+  display: inline-flex; align-items: center; flex: 0 0 auto;
+  background: var(--btn); border: 1px solid var(--line); border-radius: 6px;
+  -webkit-app-region: no-drag;
+}
+#pager[hidden] { display: none; }
+/* 同样不裁 overflow：‹ › 也要能画出焦点环（见 #zseg 那段）。 */
+#bar #pager .pg:first-child { border-top-left-radius: 5px; border-bottom-left-radius: 5px; }
+#bar #pager .pg:last-child { border-top-right-radius: 5px; border-bottom-right-radius: 5px; }
+#bar #pager .pg {
+  border: 1px solid transparent; border-radius: 0; background: transparent;
+  width: 24px; height: 26px; padding: 0; font-size: 14px; line-height: 1;
+  display: inline-flex; align-items: center; justify-content: center; cursor: pointer;
+  -webkit-app-region: no-drag;
+}
+#bar #pager .pg:hover { border-color: var(--accent); }
+#bar #pager .pg:disabled { opacity: .35; cursor: default; border-color: transparent; }
+#stPage {
+  padding: 0 8px; line-height: 26px; font-size: 12px;
+  box-shadow: inset 1px 0 0 var(--line), inset -1px 0 0 var(--line);
+  font-variant-numeric: tabular-nums; white-space: nowrap; color: var(--text);
+}
+/* 滚轮开关：和「锁定」同一套语义（开关，不是档位），所以开时也填一层底。
+   关掉之后滚轮整段不接管（main.ts 里 wheelZoomOn 直接 return，也不 preventDefault）。 */
+#wheel.on {
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  border-color: var(--accent); color: var(--accent);
+}
+/* 当前档位与「锁定开」都用同一个高亮。选择器写成 #bar button.on 而不是逐个列 id：
+   #bar button:hover 的特异性比 #zfit.on 高，鼠标停在按钮上时会把 accent 边框盖成
+   灰边 —— 「锁着」和「只是悬停」就分不出来了，这正是用户报的那条。 */
+#bar button.on {
+  border-color: var(--accent); color: var(--accent);
+}
+/* 「锁定开」要同时压过 #bar button 的底色和 #bar button.on 的配色，所以写两个 id
+   （2,1,0 > 1,1,1）；只写 #zlock.on（1,1,0）会被上面那条统一规则的背景盖掉。 */
+#bar #zlock { min-width: 44px; }
+/* 「锁定开」只换边框颜色太细，而且和当前缩放档位长得一模一样 —— 分不出
+   「这是在锁着」还是「这是当前档」。开的时候填一层 accent 底，关掉自动回灰边。 */
+#bar #zlock.on {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 18%, var(--btn));
+}
+#zoom { color: var(--dim); font-variant-numeric: tabular-nums; min-width: 44px; text-align: right;
+  white-space: nowrap; flex: 0 0 auto; }
+/* 状态栏里的 #zoom（R3）：min-width:44px 是顶栏占位用的（数字位数一变按钮就左右挪），
+   搬到底栏之后它左边紧挨着「窗口 1400 × 900」，再留 44px 会凭空空一块。
+   顶栏那条规则不删：主题面板/诊断里还有按 #zoom 排版的地方，删了会连带。 */
+#status #zoom { min-width: 0; text-align: left; }
+/* 「完成」组（2026-12-04）：保存 + ▾ 连成一颗按钮。两个 id 各自还是原来的元素，
+   只是把中间的圆角收掉、共用一条边 —— 视觉上一颗，语义上「保存」与「交给别处」分开。 */
+#bar .split { display: inline-flex; align-items: stretch; flex: 0 0 auto; }
+#bar .split > button { border-radius: 0; }
+#bar .split > #saveBtn {
+  border-top-left-radius: 6px; border-bottom-left-radius: 6px;
+  border-right: 0;
+  background: var(--accent); border-color: var(--accent); color: #fff;
+}
+#bar .split > #saveBtn:disabled { background: var(--btn); border-color: var(--line); color: var(--dim); }
+#bar .split > #exBtn {
+  border-top-right-radius: 6px; border-bottom-right-radius: 6px;
+  padding: 4px 6px;
+}
+#bar .split > #exBtn .bi { width: 13px; height: 13px; }
+/* 「完成」组聚焦时的 1px 缝：右半颗（▾）的焦点环左段正好落在保存键的 accent 实底上，
+   环和底色同色 = 一个像素都看不见（门禁量到「环只有 0px 厚」，环对底色 1.13:1）。
+   这不是判据苛刻：键盘用户按 Tab 停在 ▾ 上时，屏幕上确实只有上/下/右三边有线。
+   加一圈面板色的 1px 缝把环和色块隔开，四边就都能看见了。 */
+body.kb #bar .split > button:focus { box-shadow: 0 0 0 1px var(--bg); }
+/* 面板打开时把画布让出来（P0-4）。
+ *
+ * 旧做法是面板浮在画布上：5000×1000 的宽图 fit 之后有 1825px 宽，
+ * 右侧 236px 被面板压住 —— 用户以为图被裁了，裁剪的右手柄也落在面板底下。
+ * 现在只要有任何一块右侧面板开着，画布区就缩到面板左侧（300 + 12 边距 + 8 缝）。
+ *
+ * 为什么用 :has 而不是在 JS 里加 class：面板的显示/隐藏散在十个模块里，
+ * 每一处都补一句「记得改画布宽度」迟早漏一处；:has 让「面板可见」这个事实
+ * 直接决定布局，没有第二份状态要维护。
+ * 代价是开面板时图会重排一次（fit 跟着变小）—— 这正是用户期望的：
+ * 面板占了自己的位置，而不是盖在图上。 */
+body:has(aside:not([hidden]):not(#ex):not(#pref)) { --dock: 320px; }
+/* 左栏工作台让位（F9）：和右侧 --dock 同一套思路，但方向相反。
+   为什么也要让位而不是盖着：工作台开着的时候用户正在「选哪个文件夹」，
+   被盖住的那半张图恰好是他用来对照的那张。 */
+body.libopen { --libly: 268px; }
+#stage {
+  flex: 1; position: relative; overflow: hidden;
+  margin-right: var(--dock, 0px);
+  margin-left: var(--libly, 0px);
+  cursor: default;
+  /* 画布必须能收鼠标（平移）和文件（拖放），显式钉住，别靠继承 */
+  -webkit-app-region: no-drag;
+  background:
+    linear-gradient(45deg, var(--stage-b) 25%, transparent 25%, transparent 75%, var(--stage-b) 75%),
+    linear-gradient(45deg, var(--stage-b) 25%, var(--stage-a) 25%, var(--stage-a) 75%, var(--stage-b) 75%);
+  background-size: 16px 16px;
+  background-position: 0 0, 8px 8px;
+}
+/* 工具态：左键在画布上操作内容，光标先是「准星」；只有空格/中键平移才回到手形。
+   裁剪/抠图/透视会在 #cv 上写更具体的 resize/move/笔刷光标，行内样式优先。 */
+#stage.editing, #stage.editing #cv { cursor: crosshair; }
+#stage.dragging { cursor: default; }
+#stage.dragging #cv { cursor: default; }
+/* 单张浏览不再用「手掌/握拳」：用户明确要默认箭头，按下拖动也保持箭头。
+   空格平移仍保留手掌（这是用户主动进入的平移模式，需要「现在能抓」的提示）。 */
+/* 空格按住 = 平移模式：光标先变成「可抓」，按下即抓 ——
+   工具态下画布被工具占满，这是唯一「我现在能挪画面」的视觉提示。 */
+#stage.spacepan { cursor: var(--cur-pan, grab); }
+#stage.spacepan #cv { cursor: var(--cur-pan, grab) !important; }
+#cv { display: block; width: 100%; height: 100%; }
+/* 左右切图热区（P2-01）：透明带 + hover 才浮出的圆形箭头。
+   热区占 15% 宽，但箭头本身才是按钮 —— 用户不需要「瞄准一颗按钮」，
+   靠边一点就出，这才是切图该有的手感。opacity 而不是 display：
+   display 切换会让按钮在指针进入/离开时反复重排，边缘会闪。
+
+   第 10 / 12 / 13 条（用户）：
+     · 上下太长了 —— 原来整条 100% 高，鼠标在图的上下角也会出箭头、还会误触。
+       收到 25%–75%（正中那 50%）；「上半部分的一半」到「下半部分的一半」正是这个意思。
+     · 唤出区域不能切图 —— 现在**只有圆钮本身**吃点击（见 main.ts 的 bindEdge），
+       热区只负责「悬停显形」，所以整条带子的光标是 default、圆钮才是 pointer。
+     · 圆钮太小 —— 36px → 96px（用户截图里大红圈 ≈ 小圆圈的 2.7 倍）。
+   带子 min-width 跟着圆钮放大到 132px，否则窄窗口里圆钮会被 flex 压扁。 */
+#stage .edge {
+  position: absolute; top: 25%; bottom: 25%; width: 15%; min-width: 132px; max-width: 200px;
+  display: flex; align-items: center;
+  background: transparent; border: 0; padding: 0 10px;
+  cursor: default; z-index: 4; opacity: 0;
+  transition: opacity .12s ease;
+  -webkit-app-region: no-drag;
+}
+#stage #edgePrev { left: 0; justify-content: flex-start; }
+#stage #edgeNext { right: 0; justify-content: flex-end; }
+#stage .edge:hover, #stage .edge:focus-visible { opacity: 1; }
+#stage .edge span {
+  flex: 0 0 auto;
+  width: 96px; height: 96px; border-radius: 50%;
+  display: flex; align-items: center; justify-content: center;
+  background: rgba(0, 0, 0, .48); color: #fff;
+  font-size: 46px; line-height: 1;
+  border: 1px solid rgba(255, 255, 255, .24);
+  cursor: pointer;
+}
+/* 左右热区各给一个方向箭头：同一个手形会让用户「看不出这是切图」 */
+#stage #edgePrev span { cursor: var(--cur-prev, pointer); }
+#stage #edgeNext span { cursor: var(--cur-next, pointer); }
+/* hidden 必须压得住上面那条 display:flex —— 否则首张的左侧热区照样接事件 */
+#stage .edge[hidden] { display: none !important; }
+/* 抠图笔刷圈：直径 = 真实笔径 × 视图缩放。pointer-events:none 是硬要求 ——
+   它必须永远不吃指针，否则「照着圈边对齐」的那一下会把笔画到圈上。
+   白描边 + 深色外晕：浅色图与深色图上都看得见（只有白圈时在白底上消失）。 */
+#brushRing {
+  position: absolute; left: 0; top: 0; z-index: 6; pointer-events: none;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.95);
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.55), inset 0 0 0 1px rgba(0, 0, 0, 0.35);
+  transform: translate3d(0, 0, 0) translate(-50%, -50%);
+  will-change: transform;
+}
+#brushRing.erase {
+  border-color: rgba(255, 120, 120, 0.95);
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.55), inset 0 0 0 1px rgba(0, 0, 0, 0.35);
+}
+#timing {
+  font-variant-numeric: tabular-nums;
+  /* 它的文案会长短摆（「空」↔「首帧 1234ms（sharp 456 / 解 789 / 屏 12）」）。
+     必须能自己缩（min-width:0 + flex-shrink），否则窄窗口下它会把按钮挤出栏外；
+     缩的时候用省略号，而不是把「解 789」拆成两行。 */
+  min-width: 0; flex: 0 1 auto;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+#stSize, #stIndex, #stBytes, #stWin { font-variant-numeric: tabular-nums; white-space: nowrap; }
+#stIndex { color: var(--dim); }
+#stBytes { color: var(--dim); }
+/* 窗口尺寸（R3）：和 #stSize 同一视觉权重 —— 它是「26% 的分母」，不是补充说明。 */
+#stWin { color: var(--text); }
+#stWin:empty { display: none; }
+/* 位置这一格只在工作台用（「已选 N」）。单张态里位置在顶栏的翻页胶囊里，
+   这里再写一遍同一件事就是两处说同一个数（而且宽度会变，把右边的路径推来推去）。 */
+#status #stIndex { display: none; }
+body.gridmode #stIndex { display: inline; }
+/* 文件夹路径：可牺牲的那一项（省略号），它是「我在哪」的补充，不是主信息。 */
+#stPath {
+  min-width: 0; flex: 0 1 auto; color: var(--dim);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  direction: rtl; text-align: left;   /* 长路径省略左边，保住最后两级目录名 */
+}
+#stPath:empty { display: none; }
+/* 性能指标默认不显示（设置 → 诊断信息 才打开）。
+   它仍然在 DOM 里、仍然被写入：排查首帧异常时那是最快的证据，
+   只是不该常驻在一个给普通用户看的栏里。 */
+#timing { display: none; }
+body.diag #timing { display: inline; }
+#stTrack { color: var(--dim); }
+#stTrack:empty { display: none; }
+/* 动图控件（P1-01）：按钮复用 .nav 的 24px 方框（P1-04 定的尺寸，别在小控制里破例），
+   帧数用等宽数字 —— 否则「1/9」到「10/48」宽度会跳，左组整体跟着抖。 */
+#animBox {
+  display: inline-flex; align-items: center; gap: 6px;
+  -webkit-app-region: no-drag;
+  flex: 0 0 auto;
+}
+#animBox[hidden] { display: none; }
+#animPlay { min-width: 34px; padding: 0 6px; font-size: 11px; }
+#animCount {
+  font-variant-numeric: tabular-nums;
+  min-width: 42px;         /* 「解码…」与「104/240」都不换行、不撑栏 */
+  color: var(--dim); white-space: nowrap;
+}
+#status .nav {
+  -webkit-app-region: no-drag;
+  background: var(--btn); color: var(--text); border: 1px solid var(--line);
+  border-radius: 6px; padding: 0 10px; height: 26px;
+  /* flex:0 0 auto 是「按钮不许被挤」的一半，另一半是 #timing 在左组：
+     两个都到位，换图时按钮的 x 才真的不动（P1-04，此前 18px 高、位移 278.9px）。 */
+  flex: 0 0 auto;
+  /* 竖向居中交给 flex，不用 line-height 算 —— 下面 `font: inherit` 会把 line-height
+     重置成继承的 1.5 倍，而 ‹ › 的字号是 18px，于是行盒 27px 塞进 24px 的内容盒，
+     量到「prev/next 竖切 2~3px」（a11y/scale，2026-12-04）。line-height:1 的盒高
+     只跟字号走，字形高低由 align-items 兜住。 */
+  display: inline-flex; align-items: center; justify-content: center;
+  font: inherit; font-size: 12px; line-height: 1; cursor: pointer;
+}
+#status .nav:hover { border-color: var(--dim); }
+#status .nav:disabled { opacity: .4; cursor: default; border-color: var(--line); }
+/* ‹ › 已搬去顶栏的 #pager（R3）。原来这里给它们放大字形、留 30px 宽，
+   现在由 #bar #pager .pg 接管（24×26，点击目标够大）；这条规则删掉，
+   留着只会让人以为状态栏还有翻页按钮。 */
+#filmBtn.on { border-color: var(--accent); color: var(--accent); }
+
+/* 胶片条：不参与缩放计算（画布尺寸只由 #stage 决定），所以它是 #stage 的兄弟而不是子元素。
+   高度固定，撑开时画布跟着变小 —— 那会让 previewEdge 变化，所以只在用户显式展开时才显示。 */
+#film {
+  flex: 0 0 96px; height: 96px; overflow-x: auto; overflow-y: hidden;
+  margin-right: var(--dock, 0px);
+  margin-left: var(--libly, 0px);
+  background: var(--panel); border-top: 1px solid var(--line);
+  -webkit-app-region: no-drag;
+}
+#film[hidden] { display: none; }
+#filmRail { display: flex; align-items: center; gap: 6px; height: 100%; padding: 0 10px; }
+/* 虚拟滚动的占位：2000 张时只渲染视口附近 ±6 格，两侧用这两个块撑出总宽度，
+   滚动条长度才和真实张数一致。 */
+#filmRail .pad { flex: 0 0 auto; height: 1px; align-self: center; }
+#filmRail .cell {
+  flex: 0 0 auto; position: relative; width: 70px; height: 70px;
+  display: flex; align-items: center; justify-content: center;
+  background: var(--cell); border: 1px solid var(--line); border-radius: 4px;
+  cursor: pointer; overflow: hidden;
+}
+/* 缩略图统一铺满格子（cover）：保持比例的话竖图会缩成一条窄缝，
+   一排里宽度参差不齐，扫视时很难判断「第几张」。 */
+#filmRail .cell img { width: 100%; height: 100%; object-fit: cover; display: block; }
+/* 当前项不能只靠 1px 内阴影。3px accent 内框 + 外圈 + 其余格压暗，
+   一眼就能看出画面里是哪一张；不改尺寸，不引起滚动条跳动。 */
+#filmRail .cell:not(.cur) img { opacity: .72; }
+#filmRail .cell.cur {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent), 0 2px 10px rgba(0, 0, 0, .45);
+  z-index: 1;
+}
+#filmRail .cell.cur::before {
+  content: ""; position: absolute; inset: 0; box-sizing: border-box;
+  border: 3px solid var(--accent); border-radius: 3px; pointer-events: none;
+}
+#filmRail .cell.bad::after { content: "✕"; color: #7a828f; font-size: 16px; }
+#filmRail .cell .idx {
+  position: absolute; left: 2px; bottom: 1px; font-size: 10px; color: var(--dim);
+  background: rgba(0, 0, 0, .55); padding: 0 3px; border-radius: 3px;
+}
+
+/* 真全屏时收起工具栏与状态栏 —— 不然「全屏」只是去掉了标题栏，图一点没变大。
+   收起后画布要重排，main.ts 里 setFsChrome() 会调 fitCanvas()。 */
+body.fs #bar, body.fs #status { display: none; }
+body.fs #film { flex-basis: 96px; }
+
+/* 拖放遮罩：整窗虚框 + 一句提示。pointer-events:none 是有意的 ——
+   遮罩一旦接住事件，drop 就落在遮罩上而不是 window 的监听里。 */
+#drop {
+  position: fixed; inset: 0; z-index: 30; display: flex;
+  align-items: center; justify-content: center;
+  background: rgba(10, 12, 16, .72);
+  box-shadow: inset 0 0 0 2px var(--accent);
+  pointer-events: none;
+}
+#drop[hidden] { display: none; }
+#drop .tip {
+  display: flex; flex-direction: column; align-items: center; gap: 4px;
+  color: var(--text); font-size: 16px; letter-spacing: .5px;
+}
+#drop .tip span { color: var(--dim); font-size: 12px; letter-spacing: 0; }
+
+/* 全屏提示：进入后亮 1.8s 再淡出，之后要退出只能按 F11/Esc（和旧壳一致） */
+#fshint {
+  position: fixed; top: 18px; left: 50%; transform: translateX(-50%) translateY(-8px);
+  z-index: 40; padding: 6px 14px; border-radius: 999px;
+  background: var(--hint-bg); border: 1px solid var(--line);
+  color: var(--text); font-size: 12px; pointer-events: none;
+  opacity: 0; transition: opacity .22s ease, transform .22s ease;
+}
+#fshint.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+
+/* 提示条：拖进来不认识的文件、打不开、目录里没图片 —— 都走这里。
+   为什么不做模态弹窗：这些事发生在一次拖放之后，画面本来就没换，
+   再弹一个要点「确定」的框只会把「没打开」变成「还要多点一次」。
+   2.6s 自动收起，不挡鼠标（pointer-events:none），但一定在视线里。
+   层级 50：高于拖放遮罩(30)与全屏提示(40)，低于菜单(60)与属性(70)。 */
+#toast {
+  position: fixed; left: 50%; bottom: 48px;
+  transform: translateX(-50%) translateY(6px);
+  z-index: 50; max-width: min(600px, calc(100vw - 48px));
+  padding: 8px 14px; border-radius: 8px;
+  background: var(--hint-bg); border: 1px solid var(--line);
+  color: var(--text); font-size: 12.5px; line-height: 1.55;
+  box-shadow: 0 8px 24px var(--shadow);
+  opacity: 0; pointer-events: none;
+  transition: opacity .18s ease, transform .18s ease;
+}
+#toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+#toast[hidden] { display: none; }
+
+/* ---------------- 右键菜单 ----------------
+   用 DOM 而不是 Electron 的 Menu：原生菜单在 Windows 上跟系统主题走，
+   浅色主题里会冒出一块深色菜单，而且菜单项内容无法被门禁断言。
+   层级 60：高于拖放遮罩（30）与全屏提示（40），低于属性弹窗（70）。 */
+#menu {
+  position: fixed; z-index: 60; min-width: 208px; padding: 5px;
+  background: var(--panel); border: 1px solid var(--line); border-radius: 8px;
+  box-shadow: 0 10px 28px var(--shadow);
+  -webkit-app-region: no-drag;
+}
+#menu[hidden] { display: none; }
+#menu .mi {
+  display: flex; align-items: center; gap: 8px; width: 100%;
+  background: none; border: 0; border-radius: 5px;
+  padding: 6px 10px; color: var(--text); font: inherit; text-align: left; cursor: pointer;
+}
+#menu .mi:hover:not(:disabled), #menu .mi:focus-visible { background: var(--btn); }
+/* 菜单项额外要有环（P1-59）：菜单是 ↑↓ 导航的，选中项只靠底色变化，
+   而 --btn 对 --panel 的对比度在深色主题只有 1.3 —— 键盘用户看不出焦点在哪。
+   环画在内侧（offset -2px）：菜单有 overflow 裁剪，画外面会被切掉。 */
+body.kb #menu .mi:focus { outline: 2px solid var(--ring); outline-offset: -2px; }
+#menu .mi:disabled { color: var(--dim); opacity: .5; cursor: default; }
+#menu .mi .tick { flex: 0 0 12px; color: var(--accent); font-size: 11px; }
+#menu .mi .k { margin-left: auto; color: var(--dim); font-size: 11px; letter-spacing: .3px; }
+#menu .sep { height: 1px; margin: 4px 6px; background: var(--line); }
+#menu .mh { padding: 4px 10px 2px; color: var(--dim); font-size: 11px; letter-spacing: .4px; }
+
+/* 横排图标组（R9，用户第 17 / 18 条：「参考 Windows 的右键，在上面横向排列」）。
+   5 个 56px 的方块：图标 18px 在上、文字 11px 在下 —— 和 Win11 的右键首排同一种读法。
+   为什么用 grid 而不是 flex：5 个等宽时 flex 会按文字长短分宽度（「重命名」比「删除」
+   宽一倍），横排看起来就歪了。 */
+#menu .mrow {
+  display: grid; grid-auto-flow: column; grid-auto-columns: 1fr;
+  gap: 2px; padding: 2px 2px 4px;
+  border-bottom: 1px solid var(--line); margin-bottom: 3px;
+}
+#menu .mrowb {
+  flex-direction: column; gap: 3px; padding: 6px 2px 5px;
+  min-width: 56px; justify-content: center; text-align: center;
+}
+#menu .mrowi { display: block; width: 18px; height: 18px; color: var(--text); }
+#menu .mrowi svg { width: 18px; height: 18px; display: block; }
+#menu .mrowt { font-size: 11px; line-height: 1; white-space: nowrap; }
+#menu .mrowb:disabled .mrowi { opacity: .55; }
+
+/* 二级菜单（标题栏「编辑 ▸」与右键「编辑 ▸」共用）。
+   单独一层 fixed，z-index 比 #menu 高 1 —— #menu 有 overflow 裁剪，
+   放进 #menu 里会被切掉。样式与主菜单同一套。 */
+#submenu {
+  position: fixed; z-index: 61; min-width: 196px; padding: 5px;
+  background: var(--panel); border: 1px solid var(--line); border-radius: 8px;
+  box-shadow: 0 10px 28px var(--shadow);
+  -webkit-app-region: no-drag;
+}
+#submenu[hidden] { display: none; }
+#submenu .mi {
+  display: flex; align-items: center; gap: 8px; width: 100%;
+  background: none; border: 0; border-radius: 5px;
+  padding: 6px 10px; color: var(--text); font: inherit; text-align: left; cursor: pointer;
+}
+#submenu .mi:hover:not(:disabled), #submenu .mi:focus-visible { background: var(--btn); }
+#submenu .mi:disabled { color: var(--dim); opacity: .5; cursor: default; }
+#submenu .mi .tick { flex: 0 0 12px; color: var(--accent); font-size: 11px; }
+#submenu .mi .k { margin-left: auto; color: var(--dim); font-size: 11px; letter-spacing: .3px; }
+#submenu .sep { height: 1px; margin: 4px 6px; background: var(--line); }
+#submenu .mh { padding: 4px 10px 2px; color: var(--dim); font-size: 11px; letter-spacing: .4px; }
+/* 主菜单里「可展开」的那一项：右边一个 › 三角，悬停/聚焦时展开 */
+#menu .mi-sub .arrow { margin-left: auto; color: var(--dim); font-size: 11px; line-height: 1; }
+#menu .mi-sub.open, #menu .mi-sub:hover:not(:disabled) { background: var(--btn); }
+
+/* ---------------- 属性弹窗 ----------------
+   只读信息，不接编辑。数值全部来自主进程（statPath / imgSize），
+   渲染层不自己算体积和尺寸口径。 */
+#props {
+  position: fixed; inset: 0; z-index: 70; display: flex;
+  align-items: center; justify-content: center;
+  background: rgba(8, 10, 14, .55);
+  -webkit-app-region: no-drag;
+}
+#props[hidden] { display: none; }
+#props .box {
+  width: 440px; max-width: calc(100vw - 64px);
+  background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
+  box-shadow: 0 18px 48px var(--shadow); overflow: hidden;
+}
+#props .title { padding: 12px 16px; border-bottom: 1px solid var(--line); color: var(--text); }
+#props .body { padding: 10px 16px 4px; }
+#props .row { display: flex; gap: 12px; padding: 4px 0; font-size: 12px; }
+#props .row span { flex: 0 0 72px; color: var(--dim); }
+#props .row b { flex: 1; font-weight: 400; color: var(--text); word-break: break-all; }
+#props .actions { display: flex; justify-content: flex-end; padding: 10px 16px 14px; }
+#props .ok {
+  background: var(--btn); color: var(--text); border: 1px solid var(--line);
+  border-radius: 6px; padding: 4px 14px; font: inherit; cursor: pointer;
+}
+#props .ok:hover { border-color: var(--accent); }
+
+/* ---------------- 空状态（2026-12-04 新增） ----------------
+ *
+ * 两份验收都判了这条 P0：「全新启动是一整块黑屏，没有一个字、没有一个入口，
+ * 只有底部一行『这个文件夹里没有图片』—— 而从没打开过文件夹，这句话本身就是错的。」
+ *
+ * 设计取舍：
+ *   · 不用插画，用「虚线框 + 两个主按钮」—— 空状态的任务只有一个：让用户开始；
+ *   · 叠在 #stage 上（不是替掉 canvas），所以拖放仍然落在画布上，拖拽遮罩照常出现；
+ *   · 指针事件只给卡片，空白处仍然可以平移/拖入；
+ *   · 浅色主题下画布本来就是浅色（close() 现在用 --stage-a，不再写死 #131418），
+ *     所以这里只用半透明遮罩，不铺死色。
+ */
+#empty {
+  position: absolute; inset: 0; z-index: 4;
+  display: flex; align-items: center; justify-content: center;
+  pointer-events: none;
+  padding: 24px;
+}
+#empty[hidden] { display: none; }
+#empty .card {
+  pointer-events: auto;
+  width: min(460px, 100%);
+  padding: 30px 28px 24px;
+  text-align: center;
+  background: color-mix(in srgb, var(--panel) 88%, transparent);
+  border: 1px dashed var(--line);
+  border-radius: 16px;
+  box-shadow: 0 18px 44px var(--shadow);
+  backdrop-filter: blur(2px);
+}
+#empty .logo {
+  width: 46px; height: 46px; margin: 0 auto 14px;
+  border-radius: 12px;
+  display: flex; align-items: center; justify-content: center;
+  background: color-mix(in srgb, var(--accent) 16%, var(--panel));
+  color: var(--accent);
+}
+#empty .logo svg { width: 26px; height: 26px; }
+#empty .t1 { font-size: 16px; font-weight: 600; color: var(--text); margin-bottom: 6px; }
+#empty .t2 { font-size: 12.5px; line-height: 1.6; color: var(--dim); margin-bottom: 18px; }
+#empty .btns { display: flex; gap: 10px; justify-content: center; }
+#empty .btns button {
+  min-width: 128px; padding: 9px 16px;
+  font: inherit; font-size: 13px; cursor: pointer;
+  color: var(--text); background: var(--btn);
+  border: 1px solid var(--line); border-radius: 9px;
+}
+#empty .btns button:hover { border-color: var(--accent); }
+#empty .btns button.primary {
+  background: var(--accent); border-color: var(--accent); color: #fff;
+}
+#empty .btns button.primary:hover { filter: brightness(1.06); }
+#empty .hint { margin-top: 16px; font-size: 11px; color: var(--dim); line-height: 1.6; }
+/* 网格态下空状态不出现（网格有自己的空态） */
+body.gridmode #empty { display: none; }
+
+/* 网格态：缩放组、滚轮开关、缩放比整组让位（网格里没有「缩放这张图」这回事）。
+   2026-12-06 R3：五颗按钮包成 #zseg 之后按外壳隐藏一次就够，不再逐个列 id；
+   旧的逐 id 写法留着会漏掉后加进来的「滚轮」（那正是这次差点漏的）。 */
+body.gridmode #zseg, body.gridmode #wheel, body.gridmode #zoom,
+body.gridmode #info { display: none; }
+/* 工作台顶栏只回答「打开什么」：文件名属于「当前这一张」，而工作台里没有当前这一张
+   （命名会停在切进工作台之前那张，看着像「这个库叫 photo24.jpg」）。
+   元素留着：单张态要用，且门禁/读屏都按 #name 取。 */
+body.gridmode #name, body.gridmode #dirty { display: none; }
+/* 顶栏右侧「12 张 · 目录名」不再显示（R3）：张数在状态栏、目录在左树的选中行，
+   顶栏从此只回答「打开什么」。元素与文案都还在（门禁 ui/lib-grid-info 读它）。 */
+#gridInfo {
+  flex: 0 0 auto; display: none;
+  font-size: 12px; color: var(--dim); white-space: nowrap;
+  max-width: 40vw; overflow: hidden; text-overflow: ellipsis;
+}
+
+/* ---------------- 虚拟网格（F2 ③） ---------------- */
+/* 网格与画布互斥：#stage[hidden] / #grid[hidden] 都不参与 flex，
+   所以顶栏与状态栏不动、画布尺寸不用重算。 */
+#grid { flex: 1; display: flex; flex-direction: column; position: relative;
+  overflow: hidden; min-height: 0; -webkit-app-region: no-drag;
+  margin-left: var(--libly, 0px); }
+#grid[hidden] { display: none; }
+
+/* 网格操作条（2026-12-04）。做成 #grid 的第一行而不是浮在滚动区上：
+   浮层会盖住第一排磁贴，用户滚到顶就看不全 —— 旧版那条是常驻的一行，照它。 */
+#gbar {
+  /* R9：从 flex 换成 grid（1fr auto 1fr）。六颗按钮要「真正居中」，
+     而 flex 的 margin:auto 只会在「去掉右段之后剩下的空间」里居中 ——
+     右段（搜索+聚焦+尺寸）越宽，按钮越往左偏。三列里左右两列都是 1fr，
+     中列天然落在整条的几何中心，且永远压不到右段。 */
+  flex: 0 0 auto; display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center; gap: 10px;
+  height: 40px; padding: 0 12px;
+  background: var(--panel); border-bottom: 1px solid var(--line);
+}
+/* 左段「图片库 · N 张」已删（2026-12-05）：和状态栏重复，还挤按钮。
+   中间那段锁成一行：窗口再窄也只缩按钮内边距，不换行 —— 竖排的「全
+   选 / 复 制 / 剪 切」比截断难看得多。 */
+#gbar .gb-m {
+  grid-column: 2; justify-self: center;
+  display: flex; align-items: center; gap: 6px;
+  flex-wrap: nowrap;
+}
+#gbar .gb-m button { white-space: nowrap; flex: 0 0 auto; }
+#gbar .gb-r {
+  grid-column: 3; justify-self: end;
+  display: flex; align-items: center; gap: 8px; min-width: 0;
+}
+/* 已选 N 张搬到顶栏（R9）。它和「打开 / 工作台」同一排，字号跟按钮文字对齐，
+   色用 dim —— 它是说明不是控件，不该和「工作台」抢注意力。 */
+#barSel { font-size: 12px; color: var(--dim); white-space: nowrap; margin-left: 2px; }
+#gbar button {
+  height: 26px; padding: 0 10px; font-size: 12px; font-family: inherit;
+  color: var(--text); background: var(--btn); border: 1px solid var(--line);
+  border-radius: 6px; cursor: pointer;
+}
+#gbar button:hover:not(:disabled) { border-color: var(--accent); }
+#gbar button:disabled { opacity: .42; cursor: default; }
+#gbar button.iconly { width: 26px; padding: 0; font-size: 14px; line-height: 1; }
+/* 尺寸档：四段连成一个药丸，选中段填色 —— 分开的四颗按钮看不出「这是四选一」 */
+.gseg { display: inline-flex; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
+/* R9 折成一颗按钮之后这颗药丸整块 hidden。必须自己写一条 `[hidden]`：
+   作者样式 `.gseg { display:inline-flex }` 会盖掉 UA 的 `[hidden]{display:none}`，
+   不写就变成「隐藏了但还在屏幕上」。 */
+.gseg[hidden] { display: none; }
+.gseg button {
+  height: 24px; padding: 0 9px; border: 0; border-radius: 0;
+  background: transparent; color: var(--dim); font-size: 11.5px;
+}
+.gseg button + button { border-left: 1px solid var(--line); }
+.gseg button.on { background: var(--accent); color: #fff; }
+.gseg button:hover:not(.on) { background: var(--btn); color: var(--text); }
+
+/* 折叠尺寸档（R9）：一颗「中 ▾」。它和四颗常驻按钮不是一回事 ——
+   常驻那排在 1100px 以下会把搜索框挤没，折叠后只占 56px。 */
+#gSizeBtn {
+  display: inline-flex; align-items: center; gap: 2px;
+  padding: 0 6px 0 9px; min-width: 52px; justify-content: center;
+}
+#gSizeBtn .gi { width: 12px; height: 12px; opacity: .7; }
+#gbar #gSizeBtn[aria-expanded="true"] { border-color: var(--accent); }
+/* 搜索框右边两颗图标按钮（聚焦 / 尺寸）：共用一条 13px 的图标尺寸，
+   不一格一格写 width，否则加第三颗时又忘了。 */
+#gbar .gb-r .gi { width: 13px; height: 13px; flex: 0 0 auto; }
+
+/* 搜索框（2026-12-06）。三件事都在这一小段里：
+   · flex:0 1 200px —— 有富余时 200px 宽，窗口窄了先缩它（最小 92px），
+     而不是把「重命名」挤成竖排（ui/gbar-one-row 判的就是这个）；
+   · :focus-within 给整条边框上色 —— 输入框自己 border:0，否则会画出一个
+     套在胶囊里的第二个框；
+   · .gx 是清除按钮，只有真的有关键词时才显示（hidden 由 main 切）。 */
+#gFind {
+  display: flex; align-items: center; gap: 5px;
+  flex: 0 1 200px; min-width: 92px;
+  height: 26px; padding: 0 3px 0 7px;
+  background: var(--btn); border: 1px solid var(--line); border-radius: 6px;
+  color: var(--dim);
+}
+#gFind:focus-within { border-color: var(--accent); color: var(--accent); }
+/* 焦点环画在**整条胶囊**上，不是里面的 input 上（P1-59 那个洞）：
+   input 自己 outline:none 是必须的 —— 否则鼠标点进去会冒出浏览器默认的那圈黑边；
+   而键盘态看的是「我在哪个控件上」，这条胶囊就是那个控件。
+   选择器要带 body.kb（只 Tab 时画），并用 #gFind 而不是 input：环贴着胶囊外框，
+   和顶栏/操作条其它按钮的 2.5px 环同一种语言。 */
+body.kb #gFind:focus-within { outline: 2.5px solid var(--ring); outline-offset: 2px; }
+#gFind .gi { width: 13px; height: 13px; flex: 0 0 auto; }
+#gbar #gSearch {
+  flex: 1 1 auto; min-width: 0; width: 100%;
+  height: 22px; padding: 0; margin: 0;
+  border: 0; border-radius: 0; background: transparent;
+  color: var(--text); font: inherit; font-size: 12px; outline: none;
+}
+#gbar #gSearch::placeholder { color: var(--dim); }
+#gbar #gFind .gx {
+  flex: 0 0 auto; width: 18px; height: 18px; padding: 0;
+  display: grid; place-items: center;
+  border: 0; border-radius: 4px; background: transparent;
+  color: var(--dim); font-size: 13px; line-height: 1; cursor: pointer;
+}
+#gbar #gFind .gx:hover { background: var(--line); color: var(--text); }
+#gbar #gFind .gx[hidden] { display: none; }
+/* 窄窗：搜索框先让位（占位文字收窄），「已选 N 张」在顶栏不再被砍 ——
+   它已经从工具条搬走了，这里只剩搜索框自己的收缩。 */
+@media (max-width: 1100px) {
+  #gbar { gap: 6px; }
+  #gFind { flex-basis: 160px; }
+}
+
+#gridScroll {
+  flex: 1 1 auto; position: relative; overflow-y: auto; overflow-x: hidden;
+  /* contain:layout 让 2000 行的高度变化不影响外层布局；不写 paint 是因为
+     滚出视口的行已经不在 DOM 里了，多一层 paint 反而挡住 sticky 之类后续需求 */
+  contain: layout;
+}
+
+/* 空文件夹提示：铺满滚动区（不含操作条），不接指针 —— 用户还能用上面的操作条 */
+#gridEmpty {
+  position: absolute; left: 0; right: 0; top: 40px; bottom: 0;
+  display: flex; align-items: center; justify-content: center;
+  pointer-events: none;
+}
+#gridEmpty[hidden] { display: none; }
+#gridEmpty .ge-box { text-align: center; max-width: 420px; padding: 0 24px; }
+#gridEmpty .ge-t { font-size: 14px; color: var(--text); margin-bottom: 8px; }
+#gridEmpty .ge-h { font-size: 12px; color: var(--dim); line-height: 1.7; }
+/* 占位块只提供高度。设 display:block 是必须的：里面没有内容时，
+   某些情况下 0 子元素的块会塌成 0 高，滚动条就没了。 */
+#gridSpace { width: 1px; }
+#gridRows { position: absolute; top: 0; left: 0; right: 0; height: 0; }
+#gridRows .grow {
+  position: absolute; left: 0; right: 0;
+  display: flex; gap: var(--gap, 8px); padding: 0 12px;
+  align-items: stretch;
+}
+#gridRows .tile {
+  position: relative; flex: 0 0 auto;
+  width: var(--tile, 132px); height: var(--tile, 132px);
+  background: var(--cell); border: 1px solid var(--line); border-radius: 6px;
+  overflow: hidden; cursor: default; user-select: none;
+}
+/* 缩略图圆角（验收意见：网格四周是硬边，2px 就很像成品）。
+   第 6 条：`cover` → `contain`。cover 会把缩略图裁成正方形：竖图上下各切掉一截，
+   用户说的「图片的底部显示不出来」就是它。contain 按比例放进格子，整张都看得见；
+   多出来的那一条露出的是格子底色（--cell），文件名条仍然浮在图上（用户选的口径）。 */
+#gridRows .tile img {
+  width: 100%; height: 100%; object-fit: contain; display: block; border-radius: 5px;
+  background: var(--cell);
+}
+/* 文件名 + 元信息压在缩略图底部：单独占一行会让行高随字体变化，
+   虚拟化的固定行高就不成立了。渐变底保证浅色缩略图上白字也读得清。
+   元信息（体积 · 日期）是 2026-12-04 加的：只有文件名时，用户找「上周那张」
+   或「那张 5MB 的」完全没有线索，只能一张张点开。 */
+#gridRows .tile .nm {
+  position: absolute; left: 0; right: 0; bottom: 0;
+  padding: 2px 5px 3px; font-size: 11px; line-height: 1.35; color: #fff;
+  background: linear-gradient(transparent, rgba(0, 0, 0, .72));
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+#gridRows .tile .mt {
+  position: absolute; left: 5px; top: 4px;
+  padding: 0 4px; border-radius: 4px;
+  font-size: 10px; line-height: 15px; color: #fff;
+  background: rgba(0, 0, 0, .5);
+  font-variant-numeric: tabular-nums;
+  opacity: 0; transition: opacity .12s ease;
+  pointer-events: none;
+}
+#gridRows .tile:hover .mt, #gridRows .tile.sel .mt { opacity: 1; }
+/* 工作台里「这张属于哪个文件夹」：右上角一枚小标签，常显（不是 hover 才显）——
+   浏览器多根目录时这是选图前必须知道的信息，藏起来等于没给。 */
+#gridRows .tile .fd {
+  position: absolute; right: 4px; top: 4px; max-width: 64%;
+  padding: 0 5px; border-radius: 4px;
+  font-size: 10px; line-height: 15px; color: #fff;
+  background: rgba(0, 0, 0, .55);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  pointer-events: none;
+}
+/* 损坏图：中心一个 ✕，底部写清「无法预览」——
+   旧版只有一个黑 X，用户分不清是坏图还是缩略图还没加载。 */
+#gridRows .tile.bad::before {
+  content: "✕"; position: absolute; inset: 0; display: flex;
+  align-items: center; justify-content: center; color: #8b929e; font-size: 20px;
+}
+#gridRows .tile.bad::after {
+  content: "无法预览"; position: absolute; left: 0; right: 0; bottom: 0;
+  padding: 2px 5px 3px; text-align: center;
+  font-size: 10.5px; color: #ffb4ad;
+  background: linear-gradient(transparent, rgba(120, 24, 18, .85));
+}
+/* 选中（2026-12-05 用户反馈「选中不明显」）：
+   原来只有 1px 边框 + 2px 内阴影，缩略图本身偏深时几乎看不出来。
+   现在三层叠加 —— 外圈 2px 亮边、内圈 3px、图片压暗一档、文件名条填成实心主色。
+   压缩暗是因为缩略图不透明，任何底色都盖不上去；用 filter 才能在不加 DOM 的前提下
+   让「选中的这些」和「没选的」在余光里就分得开。 */
+#gridRows .tile.sel {
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 3px var(--accent), 0 0 0 2px var(--accent);
+  z-index: 1;
+}
+#gridRows .tile.sel img { filter: brightness(.84) saturate(1.08); }
+#gridRows .tile.sel .nm {
+  background: var(--accent); color: #fff; font-weight: 600;
+}
+/* 焦点（lead）：虚线内框，和「选中」区分开 —— Ctrl 取消焦点项之后
+   就是「有焦点、没选中」，这时只该看到焦点框。 */
+#gridRows .tile.lead::before {
+  content: ""; position: absolute; inset: 2px; border: 1px dashed var(--accent);
+  border-radius: 4px; pointer-events: none;
+}
+/* 正在看的那一张（P1-04）：第四种态，和「选中」并存 —— 用户勾了 12 张，
+   其中一张是他刚在单张里看的那张。所以用左侧 2px 竖条 + 文件名染主色，
+   不抢选中的蓝框/压暗/实心文件名条。不用伪元素：::before 已被损坏图与焦点虚线占着。 */
+#gridRows .tile.cur { box-shadow: inset 2px 0 0 var(--accent); }
+#gridRows .tile.cur .nm { color: var(--accent); }
+/* 当前 + 选中同时成立（2026-12-07 复核 P1-04）：
+   原来这里抄了一份 .tile.sel 的 3px 全框，结果「当前」和「选中」变成同一个视觉语言 ——
+   用户勾上正在看的那张，屏幕上两个蓝框叠在一起，分不出哪个是「我选的」。
+   现在当前张永远只靠左竖条（加粗到 3px 以示强调），蓝框仍然专属选中态：
+   选中的压暗 + 实心文件名条照旧（见上面的 .tile.sel），两件事一眼分得开。 */
+#gridRows .tile.cur.sel {
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+#gridRows .tile.cur.sel .nm { color: #fff; }
+/* 聚焦后的「闪一下」（R9 第 8 条）：只靠滚动到眼前不够 —— 一屏五十多格，
+   用户还是要在里面找「刚才那张」。用外圈光环淡出，不改布局、不动其他态。 */
+@keyframes tileFlash {
+  0% { box-shadow: 0 0 0 0 var(--accent); }
+  30% { box-shadow: 0 0 0 4px var(--accent); }
+  100% { box-shadow: 0 0 0 10px transparent; }
+}
+#gridRows .tile.flash {
+  z-index: 2;
+  animation: tileFlash .9s ease-out 1;
+}
+@media (prefers-reduced-motion: reduce) {
+  /* 减少动态偏好：不播放大动画，改成常亮 900ms 的描边（信息还在，闪动去掉） */
+  #gridRows .tile.flash { animation: none; box-shadow: 0 0 0 3px var(--accent); }
+}
+#gridBox {
+  position: absolute; border: 1px solid var(--accent); border-radius: 2px;
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  pointer-events: none;
+}
+
+/* ---------------- 改名弹窗（F2 ⑤） ---------------- */
+:is(#rename, #ask) {
+  position: fixed; inset: 0; z-index: 60; display: flex;
+  align-items: flex-start; justify-content: center; padding-top: 22vh;
+  background: rgba(0, 0, 0, .42);
+}
+:is(#rename, #ask)[hidden] { display: none; }
+/* 第 3 条（用户）：单张导出点「改名…」时，改名框被压在导出面板下面，
+   得先把导出面板拖开才看得见。
+   原因是两者都是 z-index:60，而 #ex 在 DOM 里更靠后（全等时后者在上）。
+   #rename 是**导出面板之上的一层模态**（它出现时必须盖住面板），所以单独抬到 70；
+   #ask（新建文件夹）不动 —— 它从不和导出面板同时出现。 */
+#rename { z-index: 70; }
+:is(#rename, #ask) .rnbox {
+  width: 380px; padding: 14px 16px 12px;
+  background: var(--panel); border: 1px solid var(--line); border-radius: 8px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, .45);
+}
+:is(#rename, #ask) .rnt { font-size: 12px; color: var(--dim); margin-bottom: 8px; }
+#renameInput, #askInput {
+  width: 100%; box-sizing: border-box; padding: 6px 8px;
+  font: inherit; font-size: 13px; color: var(--fg);
+  background: var(--input, rgba(127, 127, 127, .12));
+  border: 1px solid var(--line); border-radius: 5px; outline: none;
+}
+#renameInput:focus, #askInput:focus { border-color: var(--accent); }
+/* G3：弹窗里不许出现十字光标。画布是 crosshair（那是「在这里落点」的语义），
+   但弹窗是普通的表单界面，十字指针在它上面看起来像还在画布上。
+   输入框保持 text、拖动中的盒子也不换成握拳。 */
+:is(#rename, #ask, #brename, #brot) { cursor: default; }
+:is(#rename, #ask, #brename, #brot) * { cursor: default; }
+:is(#rename, #ask, #brename, #brot) input,
+:is(#rename, #ask, #brename, #brot) textarea { cursor: text; }
+:is(#rename, #ask, #brename, #brot) button:not(:disabled),
+:is(#rename, #ask, #brename, #brot) select { cursor: pointer; }
+:is(#rename, #ask) .rne { margin-top: 7px; font-size: 12px; color: #e0685f; line-height: 1.45; }
+:is(#rename, #ask) .rnf { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
+:is(#rename, #ask) .rnf button {
+  padding: 5px 14px; font: inherit; font-size: 12px;
+  color: var(--fg); background: transparent;
+  border: 1px solid var(--line); border-radius: 5px; cursor: pointer;
+}
+:is(#rename, #ask) .rnf button:hover { background: var(--cell); }
+:is(#rename, #ask) .rnf button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+/* 命名框里的「保存」在数量已满时置灰；必须把 primary 的蓝底也压掉，
+   否则 DOM 里 disabled=true，用户看到的仍是一颗可点的蓝按钮。 */
+:is(#rename, #ask) .rnf button:disabled,
+:is(#rename, #ask) .rnf button.primary:disabled {
+  background: var(--btn); border-color: var(--line); color: var(--dim);
+  opacity: .55; cursor: default;
+}
+:is(#rename, #ask) .rnf button:disabled:hover { background: var(--btn); border-color: var(--line); }
+
+#exRename input[type="text"] {
+  flex: 1 1 auto; min-width: 0; height: 28px; padding: 0 8px;
+  background: var(--input, rgba(127, 127, 127, .12));
+  border: 1px solid var(--line); border-radius: 6px;
+  color: var(--fg); font: inherit; font-size: 13px; outline: none;
+}
+#exRename input[type="text"]:focus { border-color: var(--accent); }
+#exRename .rq { display: grid; grid-template-columns: repeat(3, 1fr); gap: 5px; margin: 6px 0; }
+#exRename .rq button {
+  font: inherit; font-size: 12px; padding: 5px 6px; cursor: pointer;
+  color: var(--text); background: var(--btn);
+  border: 1px solid var(--line); border-radius: 6px;
+}
+#exRename .rq button:hover { border-color: var(--accent); }
+#exRename .rnf { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
+#exRename .rnf button {
+  padding: 5px 14px; font: inherit; font-size: 12px;
+  color: var(--fg); background: transparent;
+  border: 1px solid var(--line); border-radius: 5px; cursor: pointer;
+}
+#exRename .rnf button:hover { background: var(--cell); }
+#exRename .rnf button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+/* 面板里的两行（输出到 / 文件名）：只读路径 + 一行真名。
+   第 9 条之后这两行**单张也显示**，所以去掉了原来的 #exMulti 包裹层。 */
+#ex #exDest {
+  flex: 1 1 auto; min-width: 0; height: 26px; padding: 0 8px;
+  background: var(--btn); border: 1px solid var(--line); border-radius: 6px;
+  color: var(--dim); font: inherit; font-size: 12px;
+  text-overflow: ellipsis;
+}
+#ex #exNames {
+  flex: 1 1 auto; min-width: 0;
+  font-size: 12px; color: var(--fg);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+#ex #exNames.bad { color: #e0685f; }
+
+/* PDF 页序 + 名称同一排：页序只占固定宽度，名称吃掉剩下的空间。
+   名称的 .pdf 是固定后缀，输入框里只填 stem，避免用户打出 xxx.pdf.pdf。 */
+#ex .ex-pdfrow { gap: 6px; }
+#ex .ex-pdforder-label { flex: 0 0 52px; }
+/* 第 2 条（用户）：名称离页序框太近、离名称框太远。标签不再占固定宽度，
+   改成贴着输入框：页序后面留 14px，名称与输入框之间只留 6px。 */
+#ex .ex-pdfname-label { flex: 0 0 auto; margin-left: 8px; }
+#ex #exPdfOrder { flex: 0 0 120px; width: 120px; min-width: 0; }
+#ex .ex-pdfname-wrap {
+  flex: 1 1 auto; min-width: 0; display: flex; align-items: center;
+  height: 26px; background: var(--cell);
+  border: 1px solid var(--line); border-radius: 5px;
+}
+#ex .ex-pdfname-wrap:focus-within { border-color: var(--accent); }
+#ex #exPdfName {
+  flex: 1 1 auto; min-width: 0; width: 0; height: 24px;
+  padding: 3px 6px; border: 0; background: transparent;
+  font: inherit; font-size: 12px; color: var(--text); outline: none;
+}
+#ex #exPdfName:disabled { opacity: .62; cursor: default; }
+#ex #exPdfName.bad { color: #e0685f; }
+#ex .ex-pdfext {
+  flex: 0 0 auto; padding-right: 6px;
+  font-size: 12px; color: var(--dim);
+}
+
+/* ---------------- 批量重命名 / 批量旋转（F2、P1-12 补） ----------------
+   预览必须真的列出来，不能只写「将重命名 38 张」：模板写错（比如把 {n} 忘了）
+   的后果是几十个文件变成同一个名字，而批量是原子的 —— 整批会被拦住，
+   但用户得能一眼看出「为什么被拦」。所以冲突行标红、原因写在行尾。
+   批量旋转共用这一套版式（.brnlayer 这一层 + .brnbox 这一盒），
+   两处各写一遍 = 两份要维护的像素，改一处忘一处就会出现两个不一样宽的弹层。 */
+.brnlayer {
+  position: fixed; inset: 0; z-index: 62; display: flex;
+  align-items: flex-start; justify-content: center; padding-top: 14vh;
+  background: rgba(0, 0, 0, .42);
+}
+.brnlayer[hidden] { display: none; }
+.brnlayer .brnbox {
+  width: 520px; max-height: 78vh; display: flex; flex-direction: column;
+  padding: 14px 16px 12px;
+  background: var(--panel); border: 1px solid var(--line); border-radius: 8px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, .45);
+}
+.brnlayer .brnt { font-size: 12px; color: var(--dim); margin-bottom: 10px; }
+.brnlayer .brnt span { color: var(--fg); }
+.brnlayer .brnrow { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
+.brnlayer .brnrow > span { font-size: 12px; color: var(--dim); flex: 0 0 62px; }
+.brnlayer .brnrow2 { display: flex; gap: 14px; margin-bottom: 8px; }
+.brnlayer .brnrow2 label { display: flex; align-items: center; gap: 6px; }
+.brnlayer .brnrow2 span { font-size: 12px; color: var(--dim); }
+.brnlayer .brnquick { display: flex; gap: 6px; margin: -2px 0 10px 72px; }
+.brnlayer .brnquick button {
+  padding: 3px 9px; font: inherit; font-size: 11px;
+  color: var(--dim); background: var(--cell); border: 1px solid var(--line);
+  border-radius: 4px; cursor: pointer;
+}
+.brnlayer .brnquick button:hover { color: var(--fg); border-color: var(--accent); }
+.brnlayer input {
+  box-sizing: border-box; padding: 5px 8px;
+  font: inherit; font-size: 13px; color: var(--fg);
+  background: var(--input, rgba(127, 127, 127, .12));
+  border: 1px solid var(--line); border-radius: 5px; outline: none;
+}
+.brnlayer .brnrow input { flex: 1; }
+.brnlayer .brnrow2 input { width: 74px; }
+.brnlayer input:focus { border-color: var(--accent); }
+.brnlayer .brnhint { font-size: 11px; color: var(--dim); margin-bottom: 8px; }
+.brnlayer .brnhint code {
+  font-size: 11px; padding: 1px 3px; border-radius: 3px;
+  background: var(--cell); color: var(--fg);
+}
+.brnlayer .brne { font-size: 12px; color: #e0685f; line-height: 1.45; margin-bottom: 8px; }
+.brnlayer .brnlist {
+  flex: 1 1 auto; overflow-y: auto; min-height: 90px; max-height: 40vh;
+  border: 1px solid var(--line); border-radius: 5px; padding: 4px 0;
+  background: var(--input, rgba(127, 127, 127, .08));
+}
+.brnlayer .brnitem {
+  display: flex; align-items: baseline; gap: 6px;
+  padding: 2px 8px; font-size: 12px; line-height: 1.6;
+  white-space: nowrap; overflow: hidden;
+}
+.brnlayer .brnitem .old { color: var(--dim); overflow: hidden; text-overflow: ellipsis; }
+.brnlayer .brnitem .arrow { color: var(--dim); flex: 0 0 auto; }
+.brnlayer .brnitem .new { color: var(--fg); overflow: hidden; text-overflow: ellipsis; }
+.brnlayer .brnitem.bad .new { color: #e0685f; }
+/* 按格填（2026-12-04）：每一行右边是一个输入框，直接改这一张的名字。
+   宽度给 flex:1 且 min-width:0 —— 不给 min-width 的话长名字会把整行撑出横向滚动条，
+   而这一层是 overflow:hidden，用户看到的是「右边的字被切掉了」。 */
+.brnlayer .brnitem .newname {
+  flex: 1 1 auto; min-width: 60px; width: 100%;
+  padding: 1px 5px; font: inherit; font-size: 12px; line-height: 1.5;
+  color: var(--fg); background: var(--input, rgba(127, 127, 127, .08));
+  border: 1px solid transparent; border-radius: 4px;
+}
+.brnlayer .brnitem .newname:hover { border-color: var(--line); }
+.brnlayer .brnitem .newname:focus {
+  outline: none; border-color: var(--accent);
+  background: var(--panel);
+}
+.brnlayer .brnitem.bad .newname { color: #e0685f; border-color: rgba(224, 104, 95, .55); }
+/* 手改过的那一行：左边一条主色竖线 + 一个「手改」小标，扫一眼就知道哪几行不是模板算的 */
+.brnlayer .brnitem.pinned { box-shadow: inset 2px 0 0 var(--accent); }
+.brnlayer .brnitem .pin {
+  flex: 0 0 auto; padding: 0 4px; font-size: 10px; border-radius: 3px;
+  color: var(--accent); background: color-mix(in srgb, var(--accent) 16%, transparent);
+}
+.brnlayer .brnitem .unpin {
+  flex: 0 0 auto; padding: 0 4px; font-size: 12px; line-height: 1.4;
+  color: var(--dim); background: transparent; border: 0; border-radius: 3px; cursor: pointer;
+}
+.brnlayer .brnitem .unpin:hover { color: var(--fg); background: var(--btn, rgba(127,127,127,.14)); }
+.brnlayer .brnitem .why { color: #e0685f; font-size: 11px; flex: 0 0 auto; }
+.brnlayer .brnmore { padding: 3px 8px; font-size: 11px; color: var(--dim); }
+.brnlayer .brnf { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
+.brnlayer .brnf button {
+  padding: 5px 14px; font: inherit; font-size: 12px;
+  color: var(--fg); background: transparent;
+  border: 1px solid var(--line); border-radius: 5px; cursor: pointer;
+}
+.brnlayer .brnf button:hover { background: var(--cell); }
+.brnlayer .brnf button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+.brnlayer .brnf button:disabled { opacity: .45; cursor: default; }
+
+/* ---------------- 通用确认框（批量删除，P1-73） ----------------
+   为什么不用 window.confirm：它阻塞渲染进程（计时器停摆、画面不重绘），
+   按钮文案还是固定的「确定/取消」。删除是不可逆动作，按钮上必须写出去哪
+   （「删除到回收站」），否则用户按完还在想「文件没了还是进了回收站」。
+   danger 色只给真正不可逆的那个按钮：取消永远是普通按钮。 */
+#confirm {
+  position: fixed; inset: 0; z-index: 70; display: flex;
+  align-items: flex-start; justify-content: center; padding-top: 22vh;
+  background: rgba(0, 0, 0, .42);
+}
+#confirm[hidden] { display: none; }
+#confirm .cfbox {
+  width: 420px; padding: 14px 16px 12px;
+  background: var(--panel); border: 1px solid var(--line); border-radius: 8px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, .45);
+}
+#confirm .cft { font-size: 13px; font-weight: 600; color: var(--fg); margin-bottom: 8px; }
+#confirm .cfm { font-size: 13px; color: var(--fg); line-height: 1.6; }
+#confirm .cfh { margin-top: 6px; font-size: 12px; color: var(--dim); line-height: 1.5; }
+#confirm .cfh[hidden] { display: none; }
+#confirm .cfw { margin-top: 12px; display: flex; justify-content: flex-end; gap: 8px; }
+#confirm .cfw button {
+  padding: 5px 14px; font: inherit; font-size: 12px;
+  color: var(--fg); background: transparent;
+  border: 1px solid var(--line); border-radius: 5px; cursor: pointer;
+}
+#confirm .cfw button:hover { background: var(--cell); }
+#confirm .cfw button.danger { background: #c94a3f; border-color: #c94a3f; color: #fff; }
+#confirm .cfw button.danger:hover { background: #b8412f; }
+#confirm .cfw button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* ---------------- 右侧工具面板（十块共用一套规格） ----------------
+ *
+ * 2026-12-04（两份验收报告的 P0-1 / P0-2 / P0-4 / P1-2 / P1-3）：
+ *   旧规格是 width:236 / top:52 / 没有 max-height / overflow:visible。导出面板实测 983px 高、
+ *   设置面板 1312px 高，底部「另存为…」「关闭」直接落在视口之外，而且滚不动 ——
+ *   填完格式、尺寸、体积，找不到「另存为」，只能 Esc 放弃。
+ *   236px 还窄到把「导出」「长边」「≤ KB」拆成上下两行，五个按钮挤成 40px、中文竖排。
+ *
+ * 现在这套规格同时解决四件事：
+ *   ① 宽 300：两字标签（导出/长边/质量）不再换行，预设卡能放两行名字；
+ *   ② max-height 卡在状态栏之上、面板自己滚：任何窗口高度下主按钮都到得了；
+ *   ③ 带 .primary 的那一行 sticky 到底：滚到哪儿「完成/另存为」都在眼前；
+ *   ④ 画布让位（body:has(...) 打开面板时把 #stage 缩到面板左侧）：
+ *      从此面板不再盖住宽图的右侧，裁剪的右手柄也不会埋在面板底下。
+ *
+ * 十个面板共用一份选择器：写两份迟早会漂，改一处忘一处就是「这块没样式」。
+ */
+:is(#crop,  #ps, #an, #tn, #sc, #mt, #ex, #pref) {
+  position: fixed; right: 12px; top: 48px;
+  width: 300px;
+  max-height: calc(100vh - 48px - 36px);
+  overflow-y: auto; overflow-x: hidden;
+  overscroll-behavior: contain;
+  display: flex; flex-direction: column; gap: 9px;
+  padding: 12px;
+  background: var(--panel); color: var(--text);
+  border: 1px solid var(--line); border-radius: 12px;
+  box-shadow: 0 14px 38px var(--shadow);
+  -webkit-app-region: no-drag;
+  scrollbar-width: thin;
+}
+:is(#crop,  #ps, #an, #tn, #sc, #mt, #ex, #pref)::-webkit-scrollbar { width: 8px; }
+:is(#crop,  #ps, #an, #tn, #sc, #mt, #ex, #pref)::-webkit-scrollbar-thumb {
+  background: var(--line); border-radius: 4px;
+}
+:is(#crop,  #ps, #an, #tn, #sc, #mt, #ex, #pref)::-webkit-scrollbar-track { background: transparent; }
+:is(#crop,  #ps, #an, #tn, #sc, #mt, #ex, #pref)[hidden] { display: none; }
+
+/* 导出是**弹窗**，不是右侧那一列工具里的一个（E1）。
+ *
+ * 以前它和裁剪/调色共用右栏：点"导出"时主流程先把其它面板全关掉，画布缩回来、
+ * 编辑态整个消失 —— 用户的原话是"不注意的还以为导出功能没用"。导出回答的是
+ * "这一份怎么落地"，和"正在对图做什么"是两件事，不该互相取代。
+ *
+ * 居中而不是贴右：它开在编辑态之上时，右侧那块要留给裁剪/透视的手柄。
+ * 用 inset + margin:auto 居中而不是 translate(-50%,-50%)：attachDrag 是靠
+ * transform 平移的，两者叠在一起会把弹窗拽到屏幕外。
+ * 外圈那一大块 box-shadow 当遮罩用：不额外加 DOM，也不会挡住弹窗自己的点击。
+ */
+#ex {
+  left: 0; right: 0; top: 48px; bottom: auto;
+  margin: 0 auto;
+  width: 470px;
+  /* 第 4 条（用户）：面板太高，最下面的「导出」按钮有时被任务栏挡住。
+     定成「最小窗口（980×640）下的可用高度」：640 − 上 48 − 下 36 = 556px。
+     以后不管窗口多大都只有这么高，超出的部分靠面板自己的滚动条，
+     主操作行本来就 sticky 吸底（见下面 .acts:has(.primary) 那条），
+     所以按钮永远在面板底部、不会被挤到看不见的地方。
+     max-height 仍留一句「窗口比最小尺寸还小」时的兜底。 */
+  /* 面板内容按需长高；高级折叠时不再留一大片空白。
+     超过窗口可用高度时由 #ex 自己滚（acts 仍 sticky 吸底）。 */
+  height: auto;
+  min-height: 260px;
+  max-height: calc(100vh - 84px);
+  z-index: 60;
+  box-shadow: 0 18px 48px var(--shadow);
+}
+
+/* 导出面板改版 —— 顶部只留标题/数量/关闭，设置收进高级。 */
+#ex .ex-top .cpd { margin-left: auto; font-variant-numeric: tabular-nums; }
+#ex .ex-top .pxclose { margin-left: 2px; }
+#ex .ex-hr { height: 1px; background: var(--line); margin: 0 -2px; }
+/* 读数行是状态提示，不能藏。用户明确要求「状态提示保留」。
+   只用一行小字，不再放长段静态说明（那些已从 DOM 撤掉）。 */
+#ex .ex-footread {
+  display: block;
+  padding: 7px 2px 2px;
+  font-size: 11.5px;
+  color: var(--dim);
+  border-top: 1px dashed var(--line);
+  margin-top: 8px;
+}
+#ex select { min-width: 0; flex: 1; }
+/* 体积单位（KB/MB）是固定两档的窄选择：不能跟输入框一起被 flex 压缩，
+   否则只剩一个下拉箭头，用户看不到当前单位（实测 panel 里只有 11.6px）。 */
+#ex #exKBUnit { flex: 0 0 58px; width: 58px; min-width: 58px; }
+#ex #exSizePx { white-space: nowrap; }
+
+/* 三档切换（普通/压缩/增强）。做成分段按钮，不用下拉 ——
+   下拉会把「现在在哪一档」藏起来，而三档的可用项完全不同，必须一眼看见。 */
+#ex .ex-modes { display: flex; gap: 4px; margin-left: 12px; margin-bottom: 6px; }
+#ex .ex-modes button {
+  flex: 1; min-width: 0; padding: 5px 6px; font-size: 12px;
+  border: 1px solid var(--line); background: var(--panel-2); color: var(--text);
+  border-radius: 7px; cursor: pointer;
+}
+#ex .ex-modes button:hover { border-color: var(--accent); }
+#ex .ex-modes button.on {
+  background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600;
+}
+#ex #exAiState { white-space: normal; }
+#ex #exAiState button {
+  margin-left: 6px; padding: 2px 8px; font-size: 11.5px; cursor: pointer;
+}
+#ex #exAiState .ex-aierr {
+  margin-top: 3px; font-size: 10.5px; color: var(--bad, #e5534b);
+  line-height: 1.35; word-break: break-all;
+}
+#ex .ex-aiprog { margin-left: 4px; font-variant-numeric: tabular-nums; }
+#ex #exWmColor { width: 38px; height: 24px; padding: 1px; }
+#ex #exWmText { flex: 1; min-width: 0; }
+#ex #exWmBox .cprow { gap: 6px; }
+#ex #exWmBox .cplb { min-width: 46px; }
+#ex #exWmPos { flex: 1.2; }
+
+/* 水印预览。面板收成右侧窄条，把画面让出来；遮罩调淡，否则看不出水印颜色。
+   仍然保留面板本身 —— 参数改动要能实时看，不能一预览就把控件全藏了。 */
+#ex.wm-preview {
+  left: auto; right: 18px; margin: 0;
+  width: 360px;
+  top: 48px !important;
+  max-height: calc(100vh - 96px);
+}
+#ex.wm-preview .ex-hr { margin-right: 0; }
+body:has(#ex.wm-preview) #exMask { background: rgba(0, 0, 0, 0.10); }
+
+/* 不支持目标体积的格式（PNG/BMP/ICO/PDF）：输入框禁用，整行降权 */
+#ex #exKBRow.unsupported .cplb,
+#ex #exKBRow.unsupported .cpdim {
+  opacity: 0.55;
+}
+#ex #exKB:disabled {
+  opacity: 0.55;
+  cursor: default;
+  background: var(--panel-2);
+  color: var(--dim);
+}
+
+/* =====  批量导出：预览带 / 另选指示灯 / 高级浮窗 =====
+   用户 2026-12-13 第二轮定稿：顶部左「导出」右「共 x 张」，缩略图勾选做部分选择，
+   高级设置独立成可拖动浮窗（浮窗 z 61 > 面板 60 > 遮罩 59）。 */
+#ex { width: 500px; }
+#ex .ex-view { margin: 8px 0 4px; }
+#ex .ex-big {
+  position: relative; width: 100%; height: 208px; overflow: hidden;
+  border: 1px solid var(--line); border-radius: 9px; background: #101114;
+}
+#ex .ex-big canvas { display: block; }
+#ex .ex-hot {
+  position: absolute; top: 50%; transform: translateY(-50%);
+  width: 30px; height: 56px; padding: 0; border: 0; border-radius: 7px;
+  background: rgba(0, 0, 0, .42); color: #fff; font-size: 20px; line-height: 1;
+  cursor: pointer; opacity: .72; z-index: 2;
+}
+#ex .ex-hot:hover { opacity: 1; background: rgba(0, 0, 0, .62); }
+#ex .ex-hot-l { left: 7px; }
+#ex .ex-hot-r { right: 7px; }
+#ex .ex-prevmeta {
+  position: absolute; left: 0; right: 0; bottom: 0; z-index: 2;
+  display: flex; align-items: center; gap: 8px; padding: 18px 9px 5px;
+  background: linear-gradient(transparent, rgba(0, 0, 0, .62));
+  color: #fff; font-size: 11px; pointer-events: none;
+}
+#ex .ex-prevmeta span:first-child { font-variant-numeric: tabular-nums; opacity: .8; }
+#ex .ex-prevmeta #exPrevName { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#ex .ex-strip {
+  display: flex; gap: 6px; margin-top: 7px; padding-bottom: 3px;
+  overflow-x: auto; overscroll-behavior: contain;
+}
+#ex .ex-thumb {
+  position: relative; flex: 0 0 auto; width: 88px; margin: 0;
+  border: 1px solid var(--line); border-radius: 7px; overflow: hidden;
+  background: #0c0d10; cursor: pointer;
+}
+#ex .ex-thumb.on { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent) inset; }
+#ex .ex-thumb canvas { display: block; }
+#ex .ex-thumb .ex-chk {
+  position: absolute; top: 4px; left: 4px; width: 15px; height: 15px; margin: 0;
+  accent-color: var(--accent); cursor: pointer; z-index: 2;
+}
+#ex .ex-thumbname {
+  display: block; padding: 2px 4px 3px; font-size: 10px; color: var(--dim);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+#ex .ex-thumb.tuned {
+  border-color: #e6ad46;
+  box-shadow: 0 0 0 1px #e6ad46 inset, 0 0 0 3px rgba(230, 173, 70, .16);
+}
+#ex .ex-thumb.on.tuned {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent) inset, 0 0 0 2px #e6ad46;
+}
+#ex .ex-thumb.tuned::after {
+  content: ''; position: absolute; top: 5px; right: 5px; width: 6px; height: 6px;
+  border-radius: 50%; background: #e6ad46; z-index: 2;
+}
+#ex .ex-selrow { display: flex; align-items: center; gap: 7px; margin: 4px 0 2px; min-height: 24px; }
+#ex .ex-pick {
+  display: inline-flex; align-items: center; padding: 3px 10px;
+  flex: 0 0 auto; white-space: nowrap;
+  border: 1px solid var(--line); border-radius: 999px;
+  background: var(--panel-2); color: var(--dim); font-size: 11.5px;
+  transition: background .12s, color .12s, border-color .12s;
+}
+#ex .ex-pick.on { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+/* 第 3 条（用户）：重选要跟「选择…」「改名…」一个尺寸，不再用小号。
+   位置仍靠右（margin-left:auto），只在同一行里换尺寸。 */
+#ex .ex-reselect { margin-left: auto; flex: 0 0 auto; }
+#ex .ex-selinfo { min-width: 0; font-size: 11.5px; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#ex .ex-selinfo.dim { color: var(--dim); }
+#ex .ex-advrow { display: flex; align-items: center; justify-content: space-between; margin: 8px 0 2px; }
+#ex .ex-advlabel { color: var(--dim); font-size: 12px; }
+#ex .ex-entries { display: flex; align-items: center; gap: 6px; }
+#ex .ex-entries button {
+  padding: 3px 10px; font-size: 11.5px; border: 1px solid var(--line);
+  border-radius: 6px; background: var(--panel-2); color: var(--text);
+  cursor: pointer;
+}
+#ex .ex-entries button.on { border-color: var(--accent); color: var(--accent); }
+#ex .ex-entries button.off { opacity: .42; cursor: not-allowed; }
+
+/* 高级浮窗：独立层，关面板时一起关；标题栏可拖，拖不出窗口 */
+#exAdvPop {
+  position: fixed; z-index: 61; width: 386px;
+  max-height: calc(100vh - 96px);
+  display: flex; flex-direction: column; overflow: hidden;
+  padding: 0 12px 12px; background: var(--panel);
+  border: 1px solid var(--line); border-radius: 12px;
+  box-shadow: 0 18px 48px var(--shadow);
+}
+#exAdvPop[hidden] { display: none !important; }
+#exAdvPop [hidden] { display: none !important; }
+#exAdvPop .ex-pop-head {
+  flex: 0 0 auto; position: relative; z-index: 3;
+  display: flex; align-items: center; gap: 8px;
+  margin: 0 -12px 6px; padding: 9px 12px 8px;
+  background: var(--panel); border-bottom: 1px solid var(--line);
+  border-radius: 12px 12px 0 0; cursor: move;
+  font-size: 13px; font-weight: 600;
+}
+#exAdvPop .ex-pop-body {
+  flex: 1 1 auto; min-height: 0; overflow: auto; overscroll-behavior: contain;
+}
+#exAdvPop .ex-pop-foot {
+  flex: 0 0 auto; display: flex; gap: 8px;
+  margin: 8px -12px 0; padding: 10px 12px 0;
+  border-top: 1px solid var(--line); background: var(--panel);
+  border-radius: 0 0 12px 12px;
+}
+#exAdvPop .ex-pop-foot button { flex: 1 1 auto; padding: 7px 10px; }
+/* 浮窗里的「保存」是主操作，必须跟四套主题的 accent 走；
+   以前只有 .acts 里的 .primary 有样式，这颗按钮会落回系统白底。 */
+#exAdvPop .ex-pop-foot button.primary {
+  font: inherit; font-size: 12px;
+  background: var(--accent); border: 1px solid var(--accent);
+  color: #fff; border-radius: 7px; cursor: pointer;
+}
+#exAdvPop .ex-pop-foot button.primary:hover { filter: brightness(1.06); }
+#exAdvPop .ex-pop-foot button.primary:disabled {
+  background: var(--btn); border-color: var(--line); color: var(--dim);
+  opacity: .55; cursor: default; filter: none;
+}
+#exAdvPop .ex-pop-hint {
+  margin-left: 8px; font-size: 10.5px; font-weight: 400; color: var(--dim);
+  white-space: nowrap;
+}
+#exAdvPop .ex-pop-head .pxclose { margin-left: auto; }
+#exAdvPop .cprow { display: flex; align-items: center; gap: 8px; font-size: 12px; margin: 6px 0 6px 12px; }
+#exAdvPop .cprow input.num2 {
+  width: 78px; flex: 0 0 auto; text-align: right;
+  font: inherit; font-size: 12px; font-variant-numeric: tabular-nums;
+  color: var(--text); background: var(--panel-2);
+  border: 1px solid var(--line); border-radius: 6px; padding: 3px 6px;
+}
+#exAdvPop .cprow input.num2:focus { border-color: var(--accent); }
+#exAdvPop .cprow input.num2:disabled { opacity: .62; cursor: default; }
+/* 宽高之间的锁：锁上按当前比例联动；解锁后两边独立输入。 */
+#exAdvPop .ex-lock {
+  flex: 0 0 24px; width: 24px; height: 26px; padding: 0;
+  display: inline-flex; align-items: center; justify-content: center;
+  border: 1px solid transparent; border-radius: 6px; background: transparent;
+  color: var(--text); opacity: .82; cursor: pointer;
+}
+#exAdvPop .ex-lock:hover { background: var(--btn); color: var(--text); opacity: 1; }
+#exAdvPop .ex-lock.on { color: var(--accent); opacity: 1; }
+#exAdvPop .ex-lock:disabled { opacity: .35; cursor: default; background: transparent; }
+#exAdvPop .ex-lock svg { display: block; width: 18px; height: 18px; }
+#exAdvPop .ex-lock .lk-body { fill: currentColor; opacity: .9; }
+#exAdvPop .ex-lock .lk-shackle { fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; }
+/* 分区标题顶格、分区内容缩进 12px（与设置面板同一口径） */
+#exAdvPop .cpchk, #exAdvPop .cpn { margin-left: 12px; }
+#exAdvPop .cplb { color: var(--dim); flex: 0 0 42px; white-space: nowrap; }
+#exAdvPop select {
+  flex: 1; min-width: 0; font: inherit; font-size: 12px;
+  color: var(--text); background: var(--btn);
+  border: 1px solid var(--line); border-radius: 6px; padding: 4px 5px;
+}
+#exAdvPop input[type='range'] { width: 100%; accent-color: var(--accent); }
+#exAdvPop .cpn { font-size: 11.5px; line-height: 1.55; color: var(--dim); border-left: 2px solid var(--line); padding-left: 7px; }
+#exAdvPop .cpn.bad { color: #e06c6c; border-left-color: #e06c6c; }
+#exAdvPop .cpchk { display: flex; align-items: center; gap: 7px; font-size: 12px; color: var(--dim); cursor: pointer; }
+#exAdvPop .cpchk input { margin: 0; accent-color: var(--accent); cursor: pointer; }
+#exAdvPop .cpchk:has(input:disabled) { opacity: .55; cursor: default; }
+#exAdvPop .cpsep {
+  margin: 12px 0 5px; padding-left: 0; color: var(--text);
+  font-size: 12px; font-weight: 600;
+}
+#exAdvPop .cpsep:first-of-type { margin-top: 4px; }
+#exAdvPop .ex-modes { display: flex; gap: 4px; margin: 2px 0 6px; }
+#exAdvPop .ex-modes button {
+  flex: 1; min-width: 0; padding: 5px 6px; font-size: 12px;
+  border: 1px solid var(--line); background: var(--panel-2); color: var(--text);
+  border-radius: 7px; cursor: pointer;
+}
+#exAdvPop .ex-modes button.on { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+#exAdvPop #exWmBox { margin-left: 0; }
+#exAdvPop #exWmBox .cprow { gap: 6px; }
+#exAdvPop #exWmBox .cplb { min-width: 46px; flex-basis: 46px; }
+#exAdvPop #exKBUnit { flex: 0 0 58px; width: 58px; min-width: 58px; }
+#exAdvPop #exWmColor { width: 38px; height: 24px; padding: 1px; }
+#exAdvPop #exWmText { flex: 1; min-width: 0; }
+#exAdvPop #exWmMode { flex: 1.2; }
+#exAdvPop #exAiState { white-space: normal; }
+#exAdvPop #exAiState button { margin-left: 6px; padding: 2px 8px; font-size: 11.5px; cursor: pointer; }
+#exAdvPop .ex-aierr { margin-top: 3px; font-size: 10.5px; color: var(--bad, #e5534b); line-height: 1.35; word-break: break-all; }
+
+#exMask {
+  position: fixed; inset: 0; z-index: 59;
+  display: none; background: rgba(0, 0, 0, 0.42);
+}
+body:has(#ex:not([hidden])) #exMask { display: block; }
+
+/* ----------------：导出进行中 / 导出成功 ----------------
+   确认导出后收起导出面板、换成这一块。为什么不是继续用面板里的状态栏：
+   面板挡着画面、字号又小，用户看不出「它在动还是卡住了」。这里只做一件事——
+   把「正在写第几张」和「写完了」说清楚，成功后给两个出口（打开文件夹 / 确认）。 */
+#exRun {
+  position: fixed; inset: 0; z-index: 72;
+  display: flex; align-items: center; justify-content: center;
+  background: rgba(0, 0, 0, 0.42);
+}
+#exRun[hidden] { display: none !important; }
+/* .exrun-acts / .exrun-bar 是 display:flex|block，会盖过 UA 的 [hidden]{display:none}。
+   必须显式压回去，否则「导出中」那一步两个按钮照样画出来（2026-12-14 截图抓到）。 */
+#exRun [hidden] { display: none !important; }
+#exRun .exrun-box {
+  width: 340px; max-width: calc(100vw - 40px);
+  padding: 16px 16px 14px;
+  background: var(--panel); color: var(--text);
+  border: 1px solid var(--line); border-radius: 12px;
+  box-shadow: 0 18px 48px var(--shadow);
+}
+#exRun .exrun-hd { display: flex; align-items: center; gap: 8px; }
+#exRun .exrun-title { font-size: 13.5px; font-weight: 600; white-space: nowrap; }
+#exRun .exrun-num {
+  margin-left: auto; font-size: 12px; color: var(--dim);
+  font-variant-numeric: tabular-nums; white-space: nowrap;
+}
+#exRun .exrun-spin {
+  flex: 0 0 auto; width: 13px; height: 13px; border-radius: 50%;
+  border: 2px solid var(--line); border-top-color: var(--accent);
+  animation: exrun-spin .9s linear infinite;
+}
+#exRun[data-state='done'] .exrun-spin,
+#exRun[data-state='fail'] .exrun-spin { display: none; }
+#exRun[data-state='done'] .exrun-title { color: #57b56a; }
+#exRun[data-state='fail'] .exrun-title { color: #e0685f; }
+@keyframes exrun-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { #exRun .exrun-spin { animation-duration: 3s; } }
+#exRun .exrun-text {
+  margin-top: 8px; font-size: 12px; line-height: 1.5; color: var(--dim);
+  white-space: pre-line;
+  word-break: break-all; max-height: 96px; overflow-y: auto;
+}
+#exRun .exrun-bar {
+  margin-top: 10px; height: 3px; border-radius: 2px;
+  background: var(--line); overflow: hidden;
+}
+#exRun .exrun-bar i { display: block; height: 100%; width: 0; background: var(--accent); transition: width .18s linear; }
+#exRun .exrun-acts { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
+#exRun .exrun-acts button {
+  font: inherit; font-size: 12px; padding: 5px 12px; cursor: pointer;
+  color: var(--text); background: var(--btn);
+  border: 1px solid var(--line); border-radius: 6px; white-space: nowrap;
+}
+#exRun .exrun-acts button:hover { border-color: var(--accent); }
+#exRun .exrun-acts button.primary {
+  color: #fff; background: var(--accent); border-color: var(--accent); font-weight: 600;
+}
+#exRun .exrun-acts button.primary:hover { filter: brightness(1.06); }
+
+/* 标题条吸顶：面板滚到中段时仍然看得见「这是哪个工具」，右上角随时能关。
+   负外边距把它铺到面板内边距之外，滚动时不会有内容从缝里透出来。 */
+:is(#crop,  #ps, #an, #tn, #sc, #mt, #ex, #pref) .cph {
+  position: sticky; top: -12px; z-index: 4;
+  display: flex; align-items: center; gap: 8px;
+  margin: -12px -12px 0; padding: 11px 12px 9px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--line);
+  border-radius: 12px 12px 0 0;
+}
+:is(#crop,  #ps, #an, #tn, #sc, #mt, #ex, #pref) .cpt { font-weight: 600; font-size: 13.5px; white-space: nowrap; }
+:is(#crop,  #ps, #an, #tn, #sc, #mt, #ex, #pref) .cpd {
+  margin-left: auto; color: var(--dim); font-size: 12px;
+  font-variant-numeric: tabular-nums; white-space: nowrap;
+  overflow: hidden; text-overflow: ellipsis;
+}
+:is(#crop,  #ps, #an, #tn, #sc, #mt, #ex, #pref) .cpd b { color: var(--text); font-weight: 500; }
+/* 关闭：每个面板右上角一个 ×，不再只靠 Esc。
+   44×28 的可点面积（比 24×24 的图标框大一档），和标题同高。 */
+.pxclose {
+  flex: 0 0 auto; width: 28px; height: 28px; margin-left: 2px; padding: 0;
+  display: inline-flex; align-items: center; justify-content: center;
+  font: inherit; font-size: 17px; line-height: 1;
+  color: var(--dim); background: transparent;
+  border: 0; border-radius: 6px; cursor: pointer;
+}
+.pxclose:hover { color: var(--text); background: var(--btn); }
+
+/* ---- 裁剪旋转（2026-12-05 合并）的页签与分段 ----
+ * 两个工具共处一个 aside：页签条常驻（任何时候都看得见「还有另一半」），
+ * 段体（.ctbody）是原来的整块控件，底部（.ctfoot / #ctActs*）是共用操作条。
+ * 为什么页签要带一个 ▾：它同时也是折叠开关 —— 点当前这一段能把身子收起来只看图。 */
+.cttabs {
+  display: flex; gap: 6px;
+  margin: -2px -2px 0;
+}
+#crop .cttab {
+  flex: 1 1 0; min-width: 0;
+  display: flex; align-items: center; gap: 5px;
+  height: 28px; padding: 0 8px;
+  font: inherit; font-size: 12.5px;
+  color: var(--dim); background: transparent;
+  border: 1px solid var(--line); border-radius: 8px; cursor: pointer;
+}
+#crop .cttab:hover:not(.on) { border-color: var(--accent); }
+#crop .cttab.on { color: var(--text); background: var(--btn); border-color: var(--accent); }
+#crop .ctta { font-size: 10px; opacity: 0.75; transition: transform 0.12s; }
+#crop .cttab[aria-expanded='false'] .ctta { transform: rotate(-90deg); }
+#crop .cttn { font-weight: 600; white-space: nowrap; }
+/* 摘要：裁剪报「整幅 / 900×383」这类当前框，旋转报原图尺寸 —— 收起时也能看出状态 */
+#crop .ctts {
+  margin-left: auto; min-width: 0;
+  color: var(--dim); font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+/* 段体：原来是 aside 的直接子元素（flex column, gap 9），搬进来保持同样的节奏 */
+.ctbody { display: flex; flex-direction: column; gap: 9px; }
+.ctfoot { display: flex; flex-direction: column; gap: 9px; }
+
+:is(#crop,  #ps, #an, #tn, #sc, #mt, #ex, #pref) .rq { display: grid; grid-template-columns: repeat(3, 1fr); gap: 5px; }
+:is(#crop,  #ps, #an, #tn, #sc, #mt, #ex, #pref) button {
+  font: inherit; font-size: 12px; padding: 5px 6px; cursor: pointer;
+  color: var(--text); background: var(--btn);
+  border: 1px solid var(--line); border-radius: 6px;
+  white-space: nowrap;
+}
+:is(#crop,  #ps, #an, #tn, #sc, #mt, #ex, #pref) button:hover:not(:disabled) { border-color: var(--accent); }
+:is(#crop,  #ps, #an, #tn, #sc, #mt, #ex, #pref) button.on {
+  border-color: var(--accent); color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 18%, var(--btn));
+}
+:is(#crop,  #ps, #an, #tn, #sc, #mt, #ex, #pref) button:disabled { opacity: 0.45; cursor: default; }
+:is(#crop,  #ps, #an, #tn, #sc, #mt, #ex, #pref) .cpl { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--dim); }
+/* [hidden] 必须压过上面的 display:flex。UA 样式表里 [hidden]{display:none} 的特异性是 (0,1,0)，
+   和 .cpl 打平、按顺序输给后面的类规则 —— 于是「按档位隐藏的比例下拉」一直显示着。 */
+:is(#crop,  #ps, #an, #tn, #sc, #mt, #ex, #pref) [hidden] { display: none !important; }
+:is(#crop,  #ps, #an, #tn, #sc, #mt, #ex, #pref) select {
+  flex: 1; min-width: 0; font: inherit; font-size: 12px;
+  color: var(--text); background: var(--btn);
+  border: 1px solid var(--line); border-radius: 6px; padding: 4px 5px;
+}
+:is(#crop,  #ps, #an, #tn, #sc, #mt, #ex, #pref) .cprow { display: flex; align-items: center; gap: 8px; font-size: 12px; }
+:is(#crop,  #ps, #an, #tn, #sc, #mt, #ex, #pref) .cplb {
+  color: var(--dim); flex: 0 0 42px;          /* 两字标签固定列宽，「质量」和「≤ KB」才对得齐 */
+  white-space: nowrap;
+}
+:is(#crop,  #ps, #an, #tn, #sc, #mt, #ex, #pref) .cpin input {
+  width: 74px; padding: 4px 6px; text-align: right;
+  font: inherit; font-size: 12px; font-variant-numeric: tabular-nums;
+  color: var(--text); background: var(--cell);
+  border: 1px solid var(--line); border-radius: 6px; outline: none;
+}
+:is(#crop,  #ps, #an, #tn, #sc, #mt, #ex, #pref) .cpin input:focus { border-color: var(--accent); }
+:is(#crop,  #ps, #an, #tn, #sc, #mt, #ex, #pref) .cu,
+:is(#crop,  #ps, #an, #tn, #sc, #mt, #ex, #pref) .cx { color: var(--dim); }
+:is(#crop,  #ps, #an, #tn, #sc, #mt, #ex, #pref) input[type='range'] { width: 100%; accent-color: var(--accent); }
+:is(#crop,  #ps, #an, #tn, #sc, #mt, #ex, #pref) .ck { gap: 6px; cursor: pointer; }
+:is(#crop,  #ps, #an, #tn, #sc, #mt, #ex, #pref) .ck input { accent-color: var(--accent); }
+/* 说明文字：11.5px 是这一档的下限。原来 11px 在 125% 缩放下糊成一团，
+   而它们恰恰是「这行参数是什么意思」的唯一解释。 */
+:is(#crop,  #ps, #an, #tn, #sc, #mt, #ex, #pref) .cpn {
+  font-size: 11.5px; line-height: 1.55; color: var(--dim);
+  border-left: 2px solid var(--line); padding-left: 7px;
+}
+:is(#crop,  #ps, #an, #tn, #sc, #mt, #ex, #pref) .cpn.warn { color: #e0a458; border-left-color: #e0a458; }
+:is(#crop,  #ps, #an, #tn, #sc, #mt, #ex, #pref) .cpres b { font-weight: 500; font-variant-numeric: tabular-nums; }
+:is(#crop,  #ps, #an, #tn, #sc, #mt, #ex, #pref) .cpx { margin-left: auto; color: var(--dim); font-variant-numeric: tabular-nums; }
+
+/* 底部操作行（P1-2）
+ * 旧写法是 `display:flex; justify-content:flex-end`：五个按钮各 40px 宽，
+ * 「撤销 / 重做 / 删除 / 清空 / 完成」被挤成两个字上下摞，点击目标比指尖还窄。
+ * 现在：允许换行 + 每个按钮最小 68px（两字一行放得下），主操作单独占一整行。
+ * 主操作排最后、铺满一行，是有意的 —— 它是「这一刻该按的那个」，不该跟次操作抢宽度。 */
+:is(#crop,  #ps, #an, #tn, #sc, #mt, #ex, #pref) .acts {
+  display: flex; flex-wrap: wrap; gap: 6px; margin-top: 2px;
+}
+:is(#crop,  #ps, #an, #tn, #sc, #mt, #ex, #pref) .acts button {
+  flex: 1 1 auto; min-width: 68px; padding: 6px 8px;
+}
+/* 「取消」撤到右上角的 × 上（2026-12-04 用户要求：底部那行不要取消）。
+   按钮**留在 DOM 里**：每个模块「退回到打开面板那一刻」的逻辑挂在它身上，
+   搬家要复制八份；现在由 cancelTool() 替用户点它一下，只是不占宽度、不可聚焦。 */
+#cropCancel, #rotCancel, #psCancel,
+#tnCancel, #scCancel, #mtCancel, #exCancel { display: none !important; }
+:is(#crop,  #ps, #an, #tn, #sc, #mt, #ex, #pref) .acts button.primary,
+:is(#crop,  #ps, #an, #tn, #sc, #mt, #ex, #pref) .acts button.primary:disabled {
+  flex: 1 0 100%; order: 2;
+}
+:is(#crop,  #ps, #an, #tn, #sc, #mt, #ex, #pref) .acts button.primary {
+  background: var(--accent); border-color: var(--accent); color: #fff;
+}
+:is(#crop,  #ps, #an, #tn, #sc, #mt, #ex, #pref) .acts button.primary:disabled {
+  background: var(--btn); border-color: var(--line); color: var(--dim);
+}
+/* 主操作行吸底：面板滚到哪儿，「完成 / 另存为」都在。
+   只有**带主按钮**的那一行吸底（标注有三行 acts，全吸会摞成三明治）。 */
+:is(#crop,  #ps, #an, #tn, #sc, #mt, #ex, #pref) .acts:has(.primary) {
+  position: sticky; bottom: -12px; z-index: 3;
+  margin: 0 -12px -12px; padding: 10px 12px 12px;
+  background: var(--panel);
+  border-top: 1px solid var(--line);
+  border-radius: 0 0 12px 12px;
+}
+
+/* 勾选行：四个面板都用（裁剪的插值、导出的 EXIF/带上调色、设置的便携）。
+   写一份选择器，不再每个面板抄一遍。 */
+:is(#crop, #ex, #pref, #sc) .cpchk {
+  display: flex; align-items: center; gap: 7px;
+  font-size: 12px; color: var(--dim); cursor: pointer;
+}
+:is(#crop, #ex, #pref, #sc) .cpchk input { margin: 0; accent-color: var(--accent); cursor: pointer; }
+:is(#crop, #ex, #pref, #sc) .cpchk input:disabled { cursor: default; opacity: .45; }
+:is(#crop, #ex, #pref, #sc) .cpchk:has(input:disabled) { opacity: .55; cursor: default; }
+:is(#crop, #ex, #pref, #sc) .cpchk[hidden] { display: none !important; }
+
+/* AI 一键抠图：主按钮占整行（它是这个面板的主要入口），下载/目录在下一行。
+   `#mtAi.primary` 单独写，因为 .acts button.primary 的底色只作用于操作行。 */
+#mt #mtAiRow { display: grid; grid-template-columns: 1fr auto auto; gap: 6px; }
+#mt #mtAi { grid-column: 1 / -1; font-weight: 600; }
+#mt #mtAi.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+#mt #mtAi.primary:disabled { background: var(--btn); border-color: var(--line); color: var(--dim); }
+#mt #mtAi.primary:disabled:hover { border-color: var(--line); }
+
+/* 裁剪独有的：9 个比例 3×3、6 个形状 3×2、输出宽高、结果行。
+   `display: grid` 必须写出来 —— 只写 grid-template-columns 不生效（第一版漏了，
+   九个比例按钮按 inline 流乱换行，看起来像三行不齐的标签）。 */
+#cropRatios { display: grid; grid-template-columns: repeat(3, 1fr); gap: 5px; }
+#cropShapes { grid-template-columns: repeat(3, 1fr); }
+#crop .cpchk { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--dim); cursor: pointer; }
+#crop .cpchk input { margin: 0; accent-color: var(--accent); cursor: pointer; }
+#crop .cpchk input:disabled { cursor: default; opacity: .45; }
+#crop .cpchk:has(input:disabled) { opacity: .55; cursor: default; }
+#cropPreset {
+  flex: 1; min-width: 0; font: inherit; font-size: 12px;
+  color: var(--text); background: var(--btn);
+  border: 1px solid var(--line); border-radius: 6px; padding: 4px 5px;
+}
+#crop .cpin input { width: 74px; }
+/* 任意形状下「预设 / 比例 / 自定义尺寸」全部不可设。
+   只 disabled 不够 —— 浏览器对 select / number 的灰化很淡，看起来仍像能点；
+   这里统一压暗，并且把已选中的那颗比例按钮也退回灰底，别留一个亮蓝在灰色里。 */
+#crop #cropPreset:disabled,
+#crop .cpin input:disabled { opacity: .45; cursor: default; color: var(--dim); }
+#crop #cropRatios button:disabled { opacity: .45; cursor: default; }
+#crop #cropRatios button:disabled.on {
+  background: var(--btn); color: var(--dim); border-color: var(--line); box-shadow: none;
+}
+#crop .acts { margin-top: 2px; }
+/* 裁剪态的画布光标：默认十字，用户第一眼就知道「这里是画框的」。
+   指针手柄上会被内联样式改成 resize/move，离开后回到这里。
+   用 --cur-cross 而不是系统 crosshair：系统那条的热点在箭头尖、不在交点。 */
+body.cropping #stage #cv { cursor: var(--cur-cropnew, crosshair); }
+/* 白平衡吸管（P1-26）：取色态的光标与裁剪同一个理由 —— 用户按下之前就得知道
+   「这一下是去取色的，不是去拖画面的」。用纯十字，不用画框那个四角括号。 */
+body.tnpicking #stage #cv { cursor: var(--cur-cross, crosshair); }
+
+/* 旋转面板的吸管按钮（P1-12）。做成小方块而不是普通按钮：
+   它和右边的下拉框是一组（选背景色），视觉上不该比下拉框还重。 */
+#rot #rotPick {
+  padding: 3px 9px; font: inherit; font-size: 11px; line-height: 1.6;
+  color: var(--text); background: transparent;
+  border: 1px solid var(--line); border-radius: 6px; cursor: pointer;
+}
+#rot #rotPick:hover { background: var(--cell); }
+#rot #rotPick.on {
+  border-color: var(--accent); color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent) inset;
+}
+
+/* ---------------- 标注面板（F6） ----------------
+   只写它自己需要的东西：4 列的工具行、色板。
+   其余（.cph/.cprow/.cpn/.acts/.on）走上面那份公共选择器。
+   调色面板（#tn）同样并入那份选择器 —— 第五个面板不该再抄一遍规格。 */
+
+:is(#rot, #ps, #an, #tn, #sc, #mt, #ex, #pref) .rq4 { grid-template-columns: repeat(4, 1fr); }
+
+/* 导出预设（P1-35）：名字比「2K/4K」长得多（「微信 JPG 1K ≤300KB」），
+   三列会挤成「微信 JPG 1…」，两列也还是会截。
+   一行一条，名字左对齐、超长才省略 —— 这一块总共就 3~6 条，纵着排最省心。
+   注意选择器必须写成 `#ex #exPre`：公共的 `:is(#ex,…) .rq { repeat(3) }`
+   特异性是 (1,1,0)，光写 `#exPre` 的 (1,0,0) 打不过它（第一版就是这么被三列盖掉的）。 */
+#ex #exPre { grid-template-columns: 1fr; }
+#exPre:empty { display: none; }
+/* 预设名不许换行、不许溢出：超了就用省略号，完整信息在 title 里。
+   换行比省略更糟：三行字的按钮会把下面所有控件往下推，且看起来像坏了。 */
+#exPre button {
+  font-size: 12px; padding: 6px 9px; text-align: left;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+#ex .cprow input[type='text'] {
+  flex: 1; min-width: 0; padding: 3px 6px;
+  font: inherit; font-size: 12px; color: var(--text); background: var(--cell);
+  border: 1px solid var(--line); border-radius: 5px; outline: none;
+}
+#ex .cprow input[type='text']:focus { border-color: var(--accent); }
+/* 模板写错时示例行变红。用 .bad 而不是复用 .cpn.warn：warn 是「可以这样」，
+   .bad 是「这样不行」—— 批量会因为这一行拒绝开跑，颜色得对得上语义。 */
+#ex .cpn.bad { color: #d9534f; border-left-color: #d9534f; }
+
+#an #anSw { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+#an #anSw .sw {
+  width: 20px; height: 20px; padding: 0; border-radius: 5px;
+  border: 1px solid var(--line); cursor: pointer;
+}
+#an #anSw .sw.on { outline: 2px solid var(--accent); outline-offset: 1px; }
+/* 自定义取色器做成一个白底小方块，比裸 input[type=color] 更贴近其他色块的大小 */
+#an #anSw #anColorPick {
+  width: 24px; height: 22px; padding: 1px; border-radius: 5px;
+  border: 1px solid var(--line); background: var(--btn); cursor: pointer;
+}
+#an .cprow b { font-variant-numeric: tabular-nums; min-width: 30px; text-align: right; }
+#an .cprow input[type='range'] { flex: 1; }
+/* 8 个工具按钮用 4 列自然排两行；md 的步进器会把它撑高，这里不额外加间距 */
+#an #anTools { row-gap: 4px; }
+/* #anAlign 只有 3 个按钮（左/中/右），别按 4 列平分留一个空格子 */
+#an #anAlign { grid-template-columns: repeat(3, 1fr); }
+#an #anTextOpts { display: flex; flex-direction: column; gap: 6px; margin: 6px 0; }
+#an #anStroke, #an #anBg { width: 30px; height: 22px; padding: 1px; border-radius: 5px;
+  border: 1px solid var(--line); background: var(--btn); cursor: pointer; }
+
+/* 标注态的画布光标：默认十字（正在画图元）；手柄/图元上的光标由渲染层内联改 */
+body.annot #stage #cv { cursor: var(--cur-cross, crosshair); }
+
+/* ---------------- 文字编辑框（2026-12-09 重写：透明输入代理） ----------------
+   以前是一个不透明 textarea 直接显示文字，于是「编辑时」和「提交后」是两套渲染：
+   textarea 不认描边、底色、粗体、分段颜色，字体度量也与 canvas 有细微差别，
+   用户经常看到「框里一个样、落地另一个样」。
+   现在反过来：textarea 只当一个**看不见的输入代理**（文字透明），
+   真正显示的字由画布用 paintText 画 —— 与导出走同一套绘制，
+   描边/底色/富文本/断行全部所见即所得。
+   textarea 自己保留浏览器原生的光标、选区、输入法、双击选词、撤销栈。
+   padding/border 必须为 0：它们会改变字符起点，让光标与画布上的字错位。 */
+#textEdit {
+  position: absolute; z-index: 5; display: none; margin: 0; padding: 0;
+  /* 编辑框的可见外形由画布统一画（paintSelection 的 frameOnly 分支）：
+     textarea 自己再描一圈，屏幕上就是「两层框」（P7）。 */
+  border: 0; outline: none;
+  background: transparent;
+  /* 原生光标关掉（2026-12-09 五轮 2/3/4）：它的粗细和垂直位置都改不了，
+     行距一调就跟着跑、字号一小就看不清。改为画布上自绘一条（见 annot.ts draw()），
+     宽度至少 2.6 个设备像素、位置来自同一份排版。 */
+  color: transparent; caret-color: transparent;
+  /* 不吃鼠标（2026-12-09 六轮）：放大视图 + 大字号时 textarea 会涨到画布那么大，
+     若它接收指针事件，画布上的点击（点空白提交、拖别的标注）全被它吃掉。
+     点它内部定位光标走 canvas 的 pointerdown + caretPositionFromPoint，不靠它自己。 */
+  pointer-events: none;
+  resize: none; overflow: hidden; white-space: pre;
+  box-sizing: border-box; letter-spacing: 0;
+  font-family: 'Microsoft YaHei', 'PingFang SC', 'Noto Sans SC', sans-serif;
+  font-kerning: none;
+}
+/* 选区： 改由画布按同一份排版自绘（原生那个按行框量高，会从墨迹框下面
+   多出一截）。这里必须完全透明，否则蓝底会叠两层、下层仍超出框。 */
+#textEdit::selection { background: transparent; color: transparent; }
+/* 编辑中：不发光的虚线框会跟画布上的选中框打架，这里只留一个很淡的提示 */
+
+/* 透视态：十字表示「可以拖角」； 起按下不改光标（不再切成握拳），
+   否则右键/拖动时手形会突然变形，用户会以为工具掉了。 */
+body.persp #stage #cv { cursor: var(--cur-cross, crosshair); }
+
+/* 透视结果预览：钉在画布右下角。棋盘格背景不是装饰 —— 框超出图片时那里是透明的，
+   铺一块纯色会让人以为「照片的黑边」。用 CSS 渐变画棋盘，不额外多一张图。 */
+/* 透视结果预览（P1-07）：原来 position:fixed 钉在画布右下角，正好盖住四个角里
+   最难拖的那个。现在在右栏的常规流里：宽度撑满面板、高度按 4:3，下面就是「完成」。
+   常规流还有一个好处 —— 面板滚动时它跟着走，不会浮在别的内容上。 */
+#psPrev {
+  position: relative; margin: 8px 10px 2px; padding: 6px; border-radius: 8px;
+  aspect-ratio: 4 / 3; width: auto; height: auto;
+  background: var(--panel-2); border: 1px solid var(--line);
+  display: flex; align-items: center; justify-content: center;
+  overflow: hidden;
+  -webkit-app-region: no-drag; pointer-events: none;
+}
+#psPrev[hidden] { display: none; }
+#psPrevCv {
+  /* object-fit：canvas 的内部分辨率由 persp.ts 按目标框设，容器是 4:3 ——
+     直接 width/height 100% 会把画面拉歪，contain 保住真实比例，多出来的边露棋盘格。 */
+  width: 100%; height: 100%; object-fit: contain; display: block; border-radius: 4px;
+  background-color: var(--chk-b);
+  background-image:
+    linear-gradient(45deg, var(--chk-a) 25%, transparent 25%, transparent 75%, var(--chk-a) 75%),
+    linear-gradient(45deg, var(--chk-a) 25%, transparent 25%, transparent 75%, var(--chk-a) 75%);
+  background-size: 16px 16px;
+  background-position: 0 0, 8px 8px;
+}
+#psPrev .pspv {
+  position: absolute; left: 10px; top: 8px;
+  font-size: 10px; letter-spacing: .04em; color: var(--dim);
+  background: rgba(0,0,0,.35); padding: 1px 5px; border-radius: 4px;
+}
+
+/* ---------------- 调色面板（F7） ----------------
+   规格与上四个面板共用（:is(...) 里已经带上 #tn），这里只写它自己多出来的两件：
+   预设九宫格、直方图。 */
+
+/* 9 个预设按 3×3 排：原图/自动/明亮 一行，柔和/鲜艳/黑白 一行，暖调/冷调/复古 一行。
+   按顺序排是对的 —— 用户找「复古」时记的是位置，不是文字。 */
+#tn #tnPresets { grid-template-columns: repeat(3, 1fr); }
+
+#tn #tnHistWrap { display: flex; flex-direction: column; gap: 2px; }
+#tn #tnHistCv {
+  width: 100%; height: 62px; display: block;
+  background: var(--cell); border: 1px solid var(--line); border-radius: 5px;
+}
+#tn #tnClip {
+  font-size: 11px; color: var(--dim); font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+/* 过曝/欠曝超过 2% 时提示变色。不是红色警告 —— 高调照片本来就该有一片过曝，
+   这里只是「值得看一眼」，不是「你错了」。 */
+#tn #tnClip.warn { color: #e0a33a; }
+
+/* P1 的那四个滑杆与 P0 的隔开一条线：一屏 11 个滑杆不分层会像一堆旋钮 */
+#tn .tnsep {
+  font-size: 11px; color: var(--dim); border-top: 1px solid var(--line);
+  padding-top: 6px; margin-top: 2px;
+}
+/* 曲线那一行的分隔条同时放通道切换（RGB/R/G/B）：标题与按钮同行，
+   省一行高度，而且「曲线」两个字紧挨着通道按钮，用户不会以为按钮管的是别处。 */
+#tn .tnsep { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+/* 页签（P1-26 A1）：三个分区同高，面板高度不随内容变 ——
+   否则「打开曲线」时整个面板会跳一下，用户的鼠标落点跟着变。 */
+#tn #tnTabs { display: flex; gap: 3px; }
+#tn #tnTabs button {
+  flex: 1; font: inherit; font-size: 11px; line-height: 1; padding: 5px 4px; cursor: pointer;
+  color: var(--fg); background: var(--cell); border: 1px solid var(--line); border-radius: 4px;
+}
+#tn #tnTabs button.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+#tn .tnpane[hidden] { display: none; }
+#tn #tnCvCh { display: inline-flex; gap: 2px; }
+#tn #tnCvCh button {
+  font: inherit; font-size: 10px; line-height: 1; padding: 3px 5px; cursor: pointer;
+  color: var(--fg); background: var(--cell); border: 1px solid var(--line); border-radius: 4px;
+}
+#tn #tnCvCh button.on { background: var(--acc); border-color: var(--acc); color: #fff; }
+#tn #tnCvCh button[data-ch='r'].on { background: #d0453a; border-color: #d0453a; }
+#tn #tnCvCh button[data-ch='g'].on { background: #2f9e52; border-color: #2f9e52; }
+#tn #tnCvCh button[data-ch='b'].on { background: #3568c9; border-color: #3568c9; }
+#tn #tnCvWrap { display: flex; flex-direction: column; gap: 2px; }
+#tn #tnCv {
+  width: 100%; height: 132px; display: block; touch-action: none;
+  background: var(--cell); border: 1px solid var(--line); border-radius: 5px;
+  cursor: var(--cur-cross, crosshair);
+}
+#tn #tnCvInfo {
+  font-size: 11px; color: var(--dim); font-variant-numeric: tabular-nums; text-align: right;
+}
+#tn .cprow b { font-variant-numeric: tabular-nums; min-width: 38px; text-align: right; }
+#tn .cprow input[type='range'] { flex: 1; }
+
+/* 我的预设（P1-26 A4）。三个决定都是为了「面板高度不随内容跳」：
+   · 空列表时高度 0（不然没有预设的用户会看到一条 4px 的空隙）；
+   · 两行封顶 + 滚动（24 条全排开是 8 行）；
+   · 起名行默认 hidden —— 点「存为预设」才站出来，和曲线页签同一个理由。 */
+#tn #tnMy .tnsep { margin-top: 6px; }
+#tn #tnMyCount { color: var(--fg); font-variant-numeric: tabular-nums; }
+#tn .tnminibtns { display: inline-flex; gap: 3px; }
+#tn .tnminibtns button {
+  font: inherit; font-size: 10px; line-height: 1; padding: 3px 6px; cursor: pointer;
+  color: var(--fg); background: var(--cell); border: 1px solid var(--line); border-radius: 4px;
+}
+#tn .tnminibtns button:hover { border-color: var(--acc); }
+#tn #tnMyPresets:empty { display: none; }
+#tn #tnMyPresets { max-height: 56px; overflow: auto; }
+#tn #tnMyPresets button.on { background: var(--acc); border-color: var(--acc); color: #fff; }
+#tn #tnPreRow input[type='text'] {
+  flex: 1; min-width: 0; font: inherit; font-size: 11px; padding: 3px 6px;
+  color: var(--fg); background: var(--cell); border: 1px solid var(--line); border-radius: 4px;
+}
+#tn #tnPreRow input[type='text']:focus { border-color: var(--acc); outline: none; }
+
+/* ---------------- 扫描面板（F8） ----------------
+   规格与上五个面板共用（:is(...) 里已经带上 #sc），这里只写它自己多出来的三件：
+   预设五个一排、识别结果框、结果统计行。 */
+
+/* 5 个预设：文档/票据/书籍/白板/二值。一排五个而不是九宫格 —— 它们是
+   「这一页是什么」的互斥选择，不是风格。 */
+#sc #scPresets { grid-template-columns: repeat(5, 1fr); }
+#sc #scMode { grid-template-columns: repeat(3, 1fr); }
+
+/* 识别结果：真 textarea（用户的期望是「能选中、能复制、能改」）。
+   高度给固定值而不是自适应：面板本身是固定布局，跟着内容长会把下面的按钮顶出屏幕。 */
+#sc #scText {
+  width: 100%; height: 120px; resize: vertical; box-sizing: border-box;
+  font: inherit; font-size: 12px; line-height: 1.5; padding: 5px 6px;
+  color: var(--text); background: var(--cell);
+  border: 1px solid var(--line); border-radius: 5px; outline: none;
+}
+#sc #scText:focus { border-color: var(--accent); }
+#sc #scText::placeholder { color: var(--dim); }
+
+/* 统计行：纸张底色 / 墨量。等宽数字，扫一眼就知道这张图有没有底色 */
+#sc #scStat { font-size: 11px; color: var(--dim); font-variant-numeric: tabular-nums; }
+#sc #scStat b { color: var(--text); font-weight: 500; }
+
+/* 分区标题：把「增强」「文字」「导出」三块分开，一屏里不然全是一排排按钮 */
+:is(#sc, #mt, #ex, #pref) .scsep, :is(#sc, #mt, #ex, #pref) .cpsep {
+  font-size: 11px; color: var(--dim); border-top: 1px solid var(--line);
+  padding-top: 6px; margin-top: 2px;
+}
+:is(#sc, #mt, #ex, #pref) .cprow b { font-variant-numeric: tabular-nums; min-width: 34px; text-align: right; }
+:is(#sc, #mt, #ex, #pref) .cprow input[type='range'] { flex: 1; }
+/* 两行按钮都是「并排两个」：识别结果那行（复制/存 txt）与导出行（PDF/保存）。
+   以前两行共用 id="scOcrRow" —— 浏览器会让样式跑对、但 HTML 不允许重复 id，
+   `querySelector` 只拿得到第一个，门禁想按 id 点第二行就点不到。改成按类选。 */
+#sc .scr { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; }
+#sc .scr button { padding: 5px 6px; }
+
+/* 抠图（F9）：四个工具用 4 列（涂抹/擦除/魔棒/套索），背景也是 4 列 ——
+   .rq 默认 3 列，多出来的那个会掉到第二行，看着像「漏了一个」。 */
+#mt #mtTools, #mt #mtBgs { grid-template-columns: repeat(4, 1fr); }
+/* 取色器是原生 input，默认高度很矮且带边框，跟面板里的滑杆不齐 */
+#mt #mtColor { width: 100%; height: 26px; padding: 0 2px; background: var(--panel-2); border: 1px solid var(--line); border-radius: 6px; }
+
+/* 导出（F10）：格式 7 个（原/JPG/PNG/WebP/BMP/ICO/PDF），4 列排成两行；
+   尺寸 5 个用 3 列。数字输入框（长边、KB）默认很窄，给一个宽度下限。 */
+#ex #exFmt { grid-template-columns: repeat(4, 1fr); }
+#ex input[type='number'] { width: 100%; min-width: 0; background: var(--panel-2); color: var(--text);
+  border: 1px solid var(--line); border-radius: 6px; padding: 3px 6px; font: inherit; font-size: 12px; }
+#ex input[type='number']:focus { border-color: var(--accent); }
+/* P1-14：尺寸改成「宽 × 高」两个框。上面那条 100% 宽是为「体积上限」那种整行输入写的，
+   两个并排的框必须显式收窄，否则会把 × 和 px 挤到下一行。 */
+#ex .cprow input.num2 { width: 86px; flex: 0 0 auto; text-align: right; }
+#ex .cpdim { color: var(--dim); font-size: 12px; flex: 0 0 auto; padding: 0 1px; }
+#ex input[type='number']:disabled { opacity: .62; cursor: default; }
+#ex #exRead { font-variant-numeric: tabular-nums; }
+
+/* ---------------- 设置面板（F11） ----------------
+   复用面板公共样式（.cph/.cprow/.cpn/.rq/.acts），只补快捷键列表这一块。
+   为什么不给 #pref 单独一套尺寸：它和导出面板同时只能开一个，位置与宽度必须一致，
+   否则用户在两块面板之间切会看到面板「跳一下」。 */
+
+#pref .pfk { display: flex; flex-direction: column; gap: 2px; max-height: 320px; overflow: auto; }
+#pref .pfg { font-size: 11px; opacity: .55; margin: 6px 0 2px; letter-spacing: .04em; }
+#pref .pfrow { display: flex; align-items: center; gap: 6px; font-size: 12px; min-height: 24px; }
+#pref .pfrow > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 键位按钮：看起来像「一个键帽」，不是普通按钮 —— 用户点它是要改键，不是要执行 */
+#pref .pfk button {
+  min-width: 62px; text-align: center; font-family: inherit; font-size: 11px;
+  padding: 2px 6px; border-radius: 5px; cursor: pointer;
+  background: var(--btn); border: 1px solid var(--line); color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+#pref .pfk button.cap { outline: 2px solid var(--accent); outline-offset: 1px; }
+/* 冲突用「红边框 + 强提示」表示。项目没有 --danger 令牌，就用 --accent 之外唯一的红：
+   这里刻意写死一个颜色而不是新加令牌 —— 一套主题四个变量表都要跟着改，不值得。 */
+#pref .pfk button.bad { border-color: #d9534f; color: #e08585; }
+#pref .pfk button.on { background: var(--cell); }
+
+/* OCR 的「不支持什么」（F3）：一行小字，跟着面板宽度走，不抢按钮的位置 */
+#sc .sctell { font-size: 11.5px; line-height: 1.45; opacity: .68; margin: -2px 0 3px; }
+/* 缺语言包那条要能点：里面有个「打开语言设置」。按钮跟着提示行的字号走，
+   但 opacity 回到 1 —— 提示语可以淡，能点的东西不该淡。 */
+#sc #scOcrHelp { opacity: 1; }
+#sc #scOcrHelp span { opacity: .72; }
+#sc #scOcrSet {
+  display: block; margin: 5px 0 2px; padding: 3px 9px; font-size: 11.5px;
+  border: 1px solid var(--line, #3a3a3a); border-radius: 4px;
+  background: transparent; color: inherit; cursor: pointer;
+}
+#sc #scOcrSet:hover { background: rgba(127, 127, 127, .16); }
+/* 本地离线组件下载按钮。下载前它替代「识别」成为主操作，所以要够宽、够像按钮。 */
+#sc #scOcrDl {
+  width: 100%; padding: 6px 10px; font: inherit; font-size: 12px;
+  border: 1px solid var(--line, #3a3a3a); border-radius: 6px;
+  background: var(--cell); color: var(--text); cursor: pointer;
+}
+#sc #scOcrDl:hover { border-color: var(--accent); }
+#sc #scOcrDl:disabled { opacity: .55; cursor: default; }
+
+/* ---------------- 文件夹工作台（F9，2026-12-04） ----------------
+   左栏是一棵「有图的目录」树。三件事决定了这套样式：
+
+   1. **行高 26px**：树里最多 400 个节点，行高一高就滚得手酸；但也不能低于 22，
+      否则 150% 界面缩放下点不准（P1-59 的教训：低视力用户放大后点不到的按钮
+      等于不存在）。26 是 12px 字号 + 上下 7px 的折中。
+   2. **计数靠右、等宽数字**：用户扫一眼就是找「哪个文件夹里有货」，
+      数字跳动会让整列左右晃，所以 font-variant-numeric。
+   3. **选中态用整行底色 + 左侧 2px accent**，不用描边：树是连续的一列，
+      描边会在相邻行之间画出一道缝，看起来像分隔线坏了。 */
+#lib {
+  position: fixed; left: 0; top: 40px; bottom: 30px; width: 268px; z-index: 40;
+  display: flex; flex-direction: column;
+  background: var(--panel);
+  /* R9 用户要求 f：「它们和全选之间有道分割线，分割线去掉，打通成一个栏」。
+     那道线就是这里的 border-right。去掉之后左栏头部必须和 #gbar 齐平（都是 40px），
+     两条各自的下边框才连成一条横线，看起来是一个整栏。 */
+  -webkit-app-region: no-drag;
+}
+#lib[hidden] { display: none; }
+
+#lib .lh {
+  display: flex; align-items: center; gap: 4px;
+  height: 40px; flex: 0 0 40px; padding: 0 8px 0 12px;
+  border-bottom: 1px solid var(--line);
+}
+#lib .lh .lt { flex: 1 1 auto; font-size: 13px; color: var(--dim); letter-spacing: .02em; }
+/* 30px / 16px 图标：用户点名「后面那几个符号有点小」。24px 在 150% 缩放下
+   实际只有 16 个物理像素，⟳ 和 × 的笔画糊成一团。 */
+#lib .lh button {
+  width: 30px; height: 30px; padding: 0; font: inherit; font-size: 16px; line-height: 1;
+  color: var(--text); background: transparent;
+  border: 1px solid transparent; border-radius: 6px; cursor: pointer;
+}
+#lib .lh button:hover { background: var(--cell); border-color: var(--line); }
+#lib .lh button:focus-visible { outline: 2px solid var(--ring); outline-offset: 1px; }
+
+#lib .llist {
+  flex: 1 1 auto; overflow-y: auto; overflow-x: hidden; padding: 4px 0 6px;
+  font-size: 12px;
+}
+#lib .lr {
+  display: flex; align-items: center; gap: 4px;
+  height: 26px; padding-right: 8px; cursor: default;
+  border-left: 2px solid transparent;
+  white-space: nowrap;
+}
+#lib .lr:hover { background: color-mix(in srgb, var(--cell) 70%, transparent); }
+#lib .lr.on {
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  border-left-color: var(--accent);
+}
+/* 当前图片所在的文件夹（能看见的最底层）。四套主题统一用蓝色：
+   暖色主题的 --accent 是橙色，直接复用会在那里变成「强调色」而不是蓝色。 */
+#lib .lr.current .lnm { color: #4c9aff; }
+:root[data-theme="midnight"] #lib .lr.current .lnm { color: #58a6ff; }
+:root[data-theme="light"] #lib .lr.current .lnm { color: #1a6fe0; }
+/* 拖到这一行上：整行描一圈虚线。不用底色 —— 底色已经被「选中」占了，
+   两者叠加时用户分不清「我要放这里」和「我已经选了这里」。 */
+#lib .lr.drop { outline: 1px dashed var(--accent); outline-offset: -2px; }
+/* 展开箭头用 CSS 三角而不是 ▸ 字形：12px 字号下那个字形只有 4px 高，
+   四套主题里对比度都在 2:1 附近 —— 实测截图里几乎看不见（用户不知道该点哪儿展开）。
+   边框三角是矢量，任何 DPI 都清晰。 */
+#lib .lc {
+  flex: 0 0 auto; width: 16px; height: 18px; padding: 0; position: relative;
+  color: var(--dim); background: transparent; border: 0; cursor: pointer;
+}
+#lib .lc::before {
+  content: ""; position: absolute; left: 5px; top: 50%; margin-top: -3.5px;
+  border-left: 5px solid currentColor;
+  border-top: 3.5px solid transparent;
+  border-bottom: 3.5px solid transparent;
+  transform-origin: 2.5px 50%;
+  transition: transform .12s ease;
+}
+#lib .lc.open::before { transform: rotate(90deg); }
+#lib .lc:hover { color: var(--text); }
+#lib .lc.gap { cursor: default; }
+#lib .lc.gap::before { display: none; }
+#lib .li { flex: 0 0 auto; width: 16px; height: 14px; color: var(--dim); }
+#lib .li svg { width: 13px; height: 13px; display: block; }
+#lib .lnm {
+  flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis;
+  color: var(--text);
+}
+#lib .ln {
+  flex: 0 0 auto; font-size: 11px; font-weight: 600; color: var(--dim);
+  font-variant-numeric: tabular-nums;
+}
+
+#lib .llist[hidden] { display: none; }
+#lib .lempty { flex: 1 1 auto; overflow: auto; padding: 18px 14px; color: var(--dim); font-size: 12px; line-height: 1.6; }
+#lib .lempty .t { color: var(--text); font-size: 12.5px; margin-bottom: 6px; }
+#lib .lempty .h { margin-bottom: 12px; }
+#lib .lempty button {
+  width: 100%; padding: 6px 10px; font: inherit; font-size: 12px; cursor: pointer;
+  color: var(--text); background: var(--btn); border: 1px solid var(--line); border-radius: 5px;
+}
+#lib .lempty button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+
+#lib .lf {
+  flex: 0 0 auto; display: flex; gap: 6px; padding: 8px;
+  border-top: 1px solid var(--line);
+}
+#lib .lf button {
+  flex: 1 1 0; min-width: 0; padding: 5px 6px; font: inherit; font-size: 11.5px;
+  color: var(--text); background: transparent; border: 1px solid var(--line);
+  border-radius: 5px; cursor: pointer; overflow: hidden; text-overflow: ellipsis;
+}
+#lib .lf button:hover { background: var(--cell); border-color: var(--accent); }
+#lib .lf button:disabled { opacity: .45; cursor: default; border-color: var(--line); }
+#lib .lf button:disabled:hover { background: transparent; border-color: var(--line); }
+
+/* ================= 2026-12-05 · 26 项反馈 ================= */
+
+/* 顶栏「打开 ▾」：主按钮 + 一个小箭头，共用一颗按钮的圆角（与旧的完成组同构） */
+#bar .split > #open { border-top-left-radius: 6px; border-bottom-left-radius: 6px; border-right: 0; }
+#bar .split > #openMore { border-top-right-radius: 6px; border-bottom-right-radius: 6px; padding: 4px 5px; }
+#bar .split > #openMore .bi { width: 13px; height: 13px; }
+#bar [hidden] { display: none !important; }
+
+/* 右侧「编辑」：和设置同级，但用文字按钮，因为它是一组动作的入口 */
+#bar #editBtn { flex: 0 0 auto; }
+
+/* ---------------- 设置：折叠分区 ---------------- */
+#pref .pfsec {
+  border: 1px solid var(--line); border-radius: 7px;
+  margin: 8px 0; padding: 0 9px 8px;
+  background: color-mix(in srgb, var(--cell) 42%, transparent);
+}
+#pref .pfsec > summary {
+  list-style: none; cursor: pointer; user-select: none;
+  display: flex; align-items: center; gap: 7px;
+  margin: 0 -9px; padding: 8px 9px;
+  font-size: 12.5px; font-weight: 600; color: var(--text);
+  border-radius: 6px;
+}
+#pref .pfsec > summary::-webkit-details-marker { display: none; }
+#pref .pfsec > summary::before {
+  content: '▸'; flex: 0 0 auto; font-size: 11px; color: var(--dim);
+  transition: transform .12s ease;
+}
+#pref .pfsec[open] > summary::before { transform: rotate(90deg); }
+#pref .pfsec > summary:hover { background: var(--btn); }
+#pref .pfsec > summary:focus-visible { outline: 2px solid var(--ring); outline-offset: 1px; }
+#pref .pfsec > summary + * { margin-top: 2px; }
+#pref .pfsec .cpn { margin: 6px 0 2px; }
+
+/* 面板标题栏里那颗「应用并收起」：**不再是主色实心**（P1-08，2026-12-07 复核）。
+   以前它和底部「应用」都是 accent 实心蓝，两颗同色主按钮摆在一个面板里，
+   用户没法判断哪个是「这一步成了」、哪个是「整块退出」—— 而这两件事的代价不同：
+   点错前者要继续编辑，点错后者面板没了。现在：底部「应用」独占主色（唯一的确认），
+   标题栏这颗降成描边次级按钮，文案写清「应用并收起」/「收起」。 */
+:is(#crop,  #ps, #an, #tn, #sc, #mt) .cpdone {
+  flex: 0 0 auto; height: 28px; padding: 0 10px; margin-left: 2px;
+  display: inline-flex; align-items: center;
+  font: inherit; font-size: 12px; font-weight: 500;
+  color: var(--text); background: transparent;
+  border: 1px solid var(--btn-bd, var(--line)); border-radius: 6px; cursor: pointer;
+}
+:is(#crop,  #ps, #an, #tn, #sc, #mt) .cpdone:hover:not(:disabled) {
+  background: var(--btn); border-color: var(--accent);
+}
+:is(#crop,  #ps, #an, #tn, #sc, #mt) .cpdone:disabled { opacity: .45; cursor: default; }
+
+/* 裁剪面板：七段之间的分隔线 */
+#crop .cpdiv { height: 1px; margin: 9px 0; background: var(--line); opacity: .7; }
+#crop .cpsave { justify-content: flex-end; margin-top: 6px; }
+#crop .cpsave button { padding: 3px 8px; font-size: 11.5px; background: transparent; color: var(--dim); }
+#crop .cpsave button:hover { color: var(--text); }
+#crop #cropShapeSaved:empty { display: none; }
+/* 已保存形状的按钮要和上面「预设形状」同宽同高同圆角。
+   以前是 inline-flex 按文字撑开：名字短就一小撮、名字长就把格子撑破。 */
+#crop #cropShapeSaved .saved { display: flex; width: 100%; min-width: 0; align-items: stretch; }
+#crop #cropShapeSaved .saved > button {
+  flex: 1 1 auto; width: 100%; min-width: 0; border-radius: 6px;
+  overflow: hidden; text-overflow: ellipsis;
+}
+
+/* ---------------- 批量重命名：两种模式 ---------------- */
+/* P2-11（2026-12-07）：弹窗里一律箭头，只在输入区给 I 形。
+   用户的原话是「弹窗里出现手形/十字，感觉像网页不像软件」。容器和输入框本来
+   就是对的，坏在按钮上的 `cursor: pointer` 一条通用规则 —— 一个「确定」按钮
+   变手形，整块弹窗的观感就从「对话框」掉到「网页链接」。这里用一条兜底压住它，
+   不逐个按钮改，免得以后新加一颗按钮又漏。
+   注意 #cropPreset 是个 <select>（不是弹窗），别把它写进这个列表。 */
+:is(#rename, #ask, #brename, #brot, #ex),
+:is(#rename, #ask, #brename, #brot, #ex) * { cursor: default; }
+/* 上面那条是 (1,0,0)，压不住公共的 `:is(#crop,#ps,…,#ex) button { cursor: pointer }`（1,0,1）。
+   **不要**靠 !important：button/select/label 这几个是可交互元素，单独列一遍既够具体、
+   也说明「这里是有意为之」。以后新加可交互元素，把它补进这个列表即可。 */
+:is(#rename, #ask, #brename, #brot, #ex) :is(button, select, a, label, summary, [role='button']) { cursor: default; }
+:is(#rename, #ask, #brename, #brot, #ex) :is(input, textarea) { cursor: text; }
+/* 拖动用的标题栏仍然要有「能拖」的暗示，否则用户不知道弹窗可以挪。
+   标题栏的类名跟着各弹窗走：.rnt（改名/新建）、.brnt（批量重命名/批量旋转）、
+   #ex 的 .cph —— 不另加 data 属性，少一处要记得加的地方。 */
+:is(#rename, #ask, #brename, #brot, #ex) :is(.rnt, .brnt, .cph) { cursor: move; }
+
+.brnlayer .brnbox.brnwide { width: 640px; }
+.brnlayer .brnseq { align-items: center; }
+.brnlayer .brnck { display: flex; align-items: center; gap: 5px; }
+.brnlayer .brnck input { width: auto; }
+.brnlayer .brnf .brnsp { flex: 1 1 auto; }
+.brnlayer .brnf #brnClear { color: var(--dim); border-color: transparent; }
+.brnlayer .brnf #brnClear:hover { color: var(--text); background: var(--cell); }
+/* 逐张填写：缩略图 + 原名 + 输入框 */
+.brnlayer .brnitem .th {
+  /* 34px 太小（R2 通用 4：用户说「缩略图有点小，看不清」）。
+     48 是列表里能一眼认出是哪张、又不会把一屏压到只剩五六行的折中。 */
+  flex: 0 0 auto; width: 48px; height: 48px; object-fit: cover;
+  border-radius: 4px; background: var(--cell); border: 1px solid var(--line);
+}
+.brnlayer .brnitem.withth { align-items: center; padding: 5px 8px; min-height: 58px; }
+.brnlayer .brnitem .col { display: flex; flex-direction: column; gap: 3px; min-width: 0; flex: 1 1 auto; }
+.brnlayer .brnitem .col .old { font-size: 11.5px; }
+.brnlayer .brnitem .col .newname { width: 100%; height: 24px; font-size: 12px; }
+/* 空着时 placeholder 就是「模板算出来叫什么」——它得比真值淡，但不能淡到读不清 */
+.brnlayer .brnitem .col .newname::placeholder { opacity: .55; }
+
+/* ===== 2026-12-05 · 第二轮反馈（R2）===== */
+
+/* 胶片条（P1-03，2026-12-06 重新上线）：之前那条 `#film{display:none!important}`
+   是在「三态」没定下来的时候一刀切的，现在口径拆清楚了 —— 单张常显、编辑唤出、
+   工作台不出现 —— 由 main.ts 的 applyFilm() 控制 hidden，CSS 不再参与开关。 */
+
+/* 弹窗可拖动（R2 通用 3 / 17）：只有标题栏和空白处给「移动」，输入框里保持文本光标。
+   拖动时只锁选中，光标保持原样（不再握拳）。 */
+:is(#rename, #ask) .rnbox .rnt,
+.brnlayer .brnbox .brnt { cursor: move; }
+:is(#rename, #ask) .rnbox, .brnlayer .brnbox { cursor: default; }
+.rnbox.dragging, .brnbox.dragging { user-select: none; }
+/* 第 6 条（用户）：导出面板是**整块**可拖（.dragging 加在 #ex 自己身上，
+   不是里面某个盒子）。：拖动期间只锁掉选中，不改鼠标形状。 */
+#ex.dragging, #ex.dragging * { user-select: none; -webkit-user-select: none; }
+
+/* 面板标题栏（R2 通用 20 / 21）：
+   左边从「标题 + 原图尺寸 一行排开」改成「标题 / 副标题」两行 ——
+   「原图 6000 × 4000」本来占掉小半条栏宽，而它回答的是「我在编辑哪张」，属于次要信息。
+   右边从左到右：撤销组、完成、关闭。撤销组照 WPS 的样子做成一颗药丸：
+   ↶ 和 ▾ 连成一块，↷ 单列 —— 用户给的截图就是这个形态。 */
+:is(#crop,  #ps, #an, #tn, #sc, #mt) .cph .cpht {
+  display: flex; flex-direction: column; gap: 1px;
+  min-width: 0; margin-right: auto;
+}
+:is(#crop,  #ps, #an, #tn, #sc, #mt) .cph .cpsub {
+  display: block; color: var(--dim); font-size: 10.5px; line-height: 1.3;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+:is(#crop,  #ps, #an, #tn, #sc, #mt) .cph .cpsub b { font-weight: 500; color: var(--dim); }
+
+/* G5：撤销 / 倒三角 / 重做。
+   旧版把三颗扣在一个带底色的圆角盒里（1px 外框 + --btn 底），在 26px 高的标题条上
+   像一颗实心胶囊，比面板标题还抢眼，而且每颗只有 22×22 —— 精度要求高的操作配小目标。
+   现在：去外框、去底色，各自 28×28 的透明方块，**只在悬停/聚焦时才出现灰色外框**。
+   分隔线也一起撤：三颗之间留 2px 缝，比一根 1px 线更轻。 */
+.cph .undorr {
+  flex: 0 0 auto; display: inline-flex; align-items: center; gap: 2px;
+  background: transparent; border: 0; border-radius: 0; overflow: visible;
+}
+.cph .undorr button {
+  width: 28px; height: 28px; padding: 0; font: inherit;
+  background: transparent; border: 1px solid transparent; border-radius: 6px;
+  color: var(--text); font-size: 15px; line-height: 1; cursor: pointer;
+  display: inline-flex; align-items: center; justify-content: center;
+}
+.cph .undorr .undom {
+  width: 16px; font-size: 9px; padding: 0; color: var(--dim);
+  border-left: 0;
+}
+.cph .undorr .undob:last-child { border-left: 0; }
+.cph .undorr button:hover:not(:disabled),
+.cph .undorr button:focus-visible {
+  background: var(--btn); border-color: var(--btn-bd, var(--line)); color: var(--text);
+}
+.cph .undorr button:disabled { opacity: .45; cursor: default; }
+
+/* 撤销三键的常驻态必须是「透明」：公共的 `:is(#crop,#ps,…) button`（1,0,1）
+   给了 background: var(--btn) + 1px 边框，把上面 (0,0,3) 的透明规则盖住了。
+   2026-12-07 实测：面板打开后 activeElement 是 BODY，既非 hover 也非 focus-visible，
+   计算样式仍是 rgb(38,42,51) —— 是常驻，不是状态。用 (1,0,2) 按回去，
+   同时把 hover/focus 一起提到同级（否则它们反被这条压掉）。 */
+:is(#crop, #ps, #an, #tn, #sc, #mt) .cph .undorr > button {
+  background: transparent; border-color: transparent;
+}
+:is(#crop, #ps, #an, #tn, #sc, #mt) .cph .undorr > button:hover:not(:disabled),
+:is(#crop, #ps, #an, #tn, #sc, #mt) .cph .undorr > button:focus-visible {
+  background: var(--btn); border-color: var(--btn-bd, var(--line)); color: var(--text);
+}
+
+/* #filmBtn 的 hidden 必须压得住状态栏里那条 display 规则 ——
+   不加这句，属性上是隐藏的，getComputedStyle 仍报 inline-flex，
+   「胶片条已经下线」这件事在视觉上成立、在判据上不成立。 */
+#status #filmBtn[hidden] { display: none !important; }
+
+/* #8 「完成」右侧的保存方式下拉（保存 / 另存为 / 放弃更改） */
+.cpdw { position: relative; display: inline-flex; align-items: stretch; flex: 0 0 auto; }
+.cpdw .cpdone { border-radius: 6px 0 0 6px; }
+.cpdw .cpdd {
+  margin-left: 1px; padding: 0 6px; border-radius: 0 6px 6px 0;
+  border: 1px solid var(--line); background: var(--btn); color: var(--text);
+  font: inherit; font-size: 11px; line-height: 1; cursor: pointer;
+}
+.cpdw .cpdd:hover { border-color: var(--accent); color: var(--accent); }
+.cpdm {
+  position: absolute; right: 0; top: calc(100% + 4px); z-index: 60;
+  min-width: 132px; padding: 4px; border-radius: 8px;
+  border: 1px solid var(--line); background: var(--btn, #232323);
+  box-shadow: 0 10px 26px rgba(0, 0, 0, .45);
+  display: flex; flex-direction: column;
+}
+.cpdm[hidden] { display: none; }
+.cpdm button {
+  padding: 7px 10px; border: 0; border-radius: 5px; background: transparent;
+  color: var(--text); font: inherit; font-size: 12px; text-align: left; cursor: pointer;
+}
+.cpdm button:hover { background: rgba(255, 255, 255, .08); }
+
+/* 设置改为居中弹窗，不挤占右侧编辑面板，也不退出编辑态。
+   仍复用 #pref 的 DOM 与所有控件，只换定位；遮罩单独一层，点外面只关设置。 */
+#prefMask {
+  /* 顶栏 40px 留给系统的窗口控件（最小化/还原/关闭）。第3条：
+     设置打开时遮罩盖住整页，右上角三个原生按钮也落在遮罩下面，点不动。
+     遮罩从顶栏下沿开始，标题栏与窗口控件保持可点。 */
+  position: fixed; inset: 40px 0 0; z-index: 69;
+  display: none; background: rgba(0, 0, 0, 0.38);
+}
+body:has(#pref:not([hidden])) #prefMask { display: block; }
+#pref {
+  left: 0; right: 0; top: 48px; bottom: 36px;
+  margin: auto; width: min(560px, calc(100vw - 48px));
+  height: min(640px, calc(100vh - 96px));
+  max-height: calc(100vh - 84px);
+  z-index: 70;
+  box-shadow: 0 18px 48px var(--shadow);
+}
+
+/* ------------------------------------------------------------------
+ * 2026-12-12 用户第 8 条：滚动条与所有弹出框的主题化。
+ * 以前只有右侧工具面板和胶片条自己画了 scrollbar；工作台、设置内层、
+ * 导出预设、标注 textarea 仍是系统白条，深色主题里像贴了一块白胶布。
+ * 这里给全局兜底，颜色全部走主题变量，浅色/午夜自动跟着变。
+ * ------------------------------------------------------------------ */
+* { scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
+*::-webkit-scrollbar { width: 10px; height: 10px; }
+*::-webkit-scrollbar-thumb {
+  background: var(--line);
+  border: 2px solid transparent;
+  border-radius: 7px;
+  background-clip: padding-box;
+}
+*::-webkit-scrollbar-thumb:hover { background: var(--dim); background-clip: padding-box; }
+*::-webkit-scrollbar-track { background: transparent; }
+*::-webkit-scrollbar-corner { background: transparent; }
+
+/* 右侧面板被滚动条压住时，上/下圆角会被方形的 track 盖出直角；
+   把轨道与面板同色并让面板自己裁圆角，视觉上就恢复成 12px 圆弧。 */
+#pref, #ex, #crop, #ps, #an, #tn, #sc, #mt {
+  border-radius: 12px;
+  background-clip: padding-box;
+}
+#pref::-webkit-scrollbar-track, #ex::-webkit-scrollbar-track,
+#crop::-webkit-scrollbar-track, #ps::-webkit-scrollbar-track,
+#an::-webkit-scrollbar-track, #tn::-webkit-scrollbar-track,
+#sc::-webkit-scrollbar-track, #mt::-webkit-scrollbar-track { background: var(--panel); }
+
+/* 所有浮层弹窗统一 12px 圆角（重命名/确认/询问/导出改名/菜单）。 */
+#menu, #confirm, #rename, #ask, #brename, #brot, #ex, #pref {
+  border-radius: 12px;
+}
+
+/* ── （用户 2026-12-14）：面板里按住拖动不该把整片文字刷成蓝色 ─────────────
+   在裁剪面板里拖一下按钮/滑杆/空白，按钮文字会被整块选中（截图里那种蓝底），
+   既没用又挡操作。这里把所有「面板级」容器设成不可选；输入控件单独开回 text，
+   否则输入框里连自己打的字都选不了。要复制的地方挂 .allow-select。 */
+aside,
+#lib,
+#bar,
+#status,
+#confirm,
+#brename,
+#exRun,
+#drop,
+#menu,
+#toast {
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+/* 表单控件例外：输入框 / 文本域 / 可编辑区 */
+input,
+textarea,
+select,
+[contenteditable]:not([contenteditable="false"]) {
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+/* 明确要能复制的地方（导出成功的目录、失败清单） */
+.allow-select,
+.allow-select * {
+  -webkit-user-select: text;
+  user-select: text;
+}

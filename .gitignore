@@ -1,0 +1,32 @@
+# 依赖
+node_modules/
+
+# 源码构建产物（build-src 生成）
+build/main/
+build/renderer/
+build/shared/
+
+# 打包与发布产物
+dist/
+dist-*/
+_models-release/
+.eb/
+.nm-stage/
+
+# 测试临时与截图
+.spike/
+_shots/
+_review/
+
+# 测试素材与本地工具链：只留本地，不进仓库
+fixtures/
+tools/
+*.log
+
+# 证书与私钥：绝对不要提交
+certs/
+*.pfx
+*.pfxpass
+*.pem
+*.key
+docs/

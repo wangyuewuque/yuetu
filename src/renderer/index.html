@@ -1,0 +1,1406 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>阅图</title>
+<!-- CSP 由主进程响应头下发（app:// 才有）。此处不写 meta：file:// 兜底时 meta 的 'self' 会拦住脚本 -->
+<link rel="stylesheet" href="./shell.css">
+</head>
+<body>
+  <div id="root">
+    <!-- role="toolbar"：读屏器据此把这一排按钮报成「工具栏，56 个按钮」并支持 ←→ 浏览。
+         没有它，56 个按钮会平铺在 banner 里，用户只能一个个 Tab 过去数。
+         aria-orientation 显式写上：默认值在部分读屏器里是 horizontal，但明确比默认可靠。 -->
+    <header id="bar" role="toolbar" aria-label="工具栏" aria-orientation="horizontal">
+      <span class="grp">
+      <!-- 打开（2026-12-05 用户要求）：两个入口合并成一个「打开 ▾」，
+           菜单里两项「图片 / 文件夹」。以前平铺两个按钮，占掉 150px，
+           而它们回答的是同一个问题（打开什么），只是对象不同。 -->
+      <span class="split">
+        <button id="open" type="button" aria-haspopup="menu" aria-expanded="false"
+                title="打开图片（Ctrl+O）或文件夹（Ctrl+Shift+O）"><svg class="bi" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4.5" width="18" height="15" rx="2.4"/><circle cx="8.6" cy="10" r="1.5"/><path d="M4 17.2l4.8-4.6 3.7 3.5 2.7-2.6L20 17.4"/></svg>打开</button>
+        <button id="openMore" type="button" class="iconly" aria-haspopup="menu" aria-expanded="false"
+                title="打开图片 / 文件夹"><svg class="bi" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 10l5 5 5-5"/></svg></button>
+      </span>
+      <!-- 保留一个不可见的「文件夹」按钮：门禁与校验脚本按 #openDir 取它，
+           合并的是视觉入口，不是把两条流程写在一起。 -->
+      <button id="openDir" type="button" hidden title="打开文件夹（Ctrl+Shift+O），先显示第一张">文件夹</button>
+      <!-- 工作台（2026-12-04，接回 2.1.0 的能力）：左栏一棵文件夹树，可以同时打开
+           多个根目录、父目录连子目录一起显示、新建/删除文件夹。和「打开」菜单里的
+           「文件夹」是两件事：那个是「打开这个目录看第一张」，这个是「把几个目录摆成一棵树」。 -->
+      <button id="libBtn" type="button" aria-pressed="false"
+              title="工作台（F9）：文件夹树 + 图片清单。打开图片时只列所在文件夹；打开/添加文件夹时连子文件夹一起列出"><svg class="bi" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.2 6.4h6.1l1.6 1.8h9.9"/><path d="M3.2 6.4v7.7h17.6V8.2"/><path d="M6.4 10.6h11.2"/><path d="M5 17.6h14"/></svg>工作台</button>
+      <!-- 已选 N 张（R9 用户要求）：从工作台工具条搬到顶栏，紧挨「打开 / 工作台」。
+           它说的是「这一批图我选了几张」，是全局状态；放在工具条右端时，
+           窗口一窄就先被砍掉（旧规则 1100px 以下 display:none），反而是最该看见的数先没了。 -->
+      <span id="barSel" hidden></span>
+      <!-- 网格不再单独占一个按钮（2026-12-04 用户要求「网格和工作台合并」）：
+           工作台 = 左栏树 + 右侧网格，一个入口两件事一起给。见 setLibOpen()。 -->
+      <!-- 「完成」不再占顶栏（2026-12-05 用户要求：集成进「编辑」）。
+           两个按钮保留在 DOM 里但不可见：门禁与探针按 #saveBtn/#exBtn 读它们的可用状态，
+           合并的是**视觉入口**，不是把保存/导出两件事的逻辑写在一起。 -->
+      <span class="split" hidden aria-hidden="true">
+        <button id="saveBtn" type="button" class="primary" tabindex="-1">完成</button>
+        <button id="exBtn" type="button" class="iconly" tabindex="-1"></button>
+      </span>
+      </span>
+      <span id="name">未打开文件</span><span id="dirty" title="有还没保存的编辑" aria-hidden="true">●</span>
+      <span id="spacer"></span>
+      <!-- 网格态的顶栏信息：网格里没有「缩放」这回事，右侧那组按钮会整组隐藏，
+           换成「12 张 · 文件夹名」—— 用户一眼知道自己在看什么。 -->
+      <span id="gridInfo" hidden></span>
+      <!-- 缩放组做成一颗胶囊（2026-12-06 R3）：五颗按钮共用一条边框，
+           从「五个独立按钮」变成「一个五档开关」。id / title / aria 一字未改，
+           门禁与快捷键照旧按 #zfit… 取元素。 -->
+      <span id="zseg" role="group" aria-label="缩放方式">
+      <button id="zfit" type="button" title="适应窗口（整图放得下，不放大）">适应</button>
+      <button id="zwidth" type="button" title="适应宽度（横向铺满，纵向可溢出）">宽度</button>
+      <button id="zfill" type="button" title="填满窗口（图片比窗口小时会放大；两边都超出窗口的大图，结果与「适应」相同）">填满</button>
+      <!-- 初始写 1:1 而不是 100%：打开任何图之前它都给不出 100%，
+           文案由 updateZoomLabel() 按 hasFullResSource() 决定 -->
+      <button id="z100" type="button">1:1</button>
+      <button id="zlock" type="button" class="on" aria-pressed="true"
+              title="锁定缩放：翻页保持当前档位与位置（关掉则每翻一张都回到适应窗口）">锁定</button>
+      </span>
+      <!-- 滚轮开关（R3 新增控件；R9 改语义）：以前是「缩放 开/关」，
+           现在是二选一 —— **不选中（默认）= 滚轮缩放**，选中 = 滚轮切换图片。
+           默认给缩放，是因为改版前的实际行为就是缩放，升级不该改变老习惯。
+           （用户 2026-12-10 #1）：R9 把它 hidden 收进了设置，用户要求顶栏也留一个。
+           两个入口写同一个 wheelZoomOn：syncWheelBtn() 同时刷这里和 #pfWheel。 -->
+      <button id="wheel" type="button" aria-pressed="false"
+              title="鼠标滚轮：缩放（点一下改成切换图片）">滚轮</button>
+      <!-- 缩放百分比从顶栏搬到状态栏（R3）。id 必须留着：
+           updateZoomLabel() 在写它，门禁在读它，只换位置不换元素。 -->
+      <span id="info" hidden></span>
+      <!-- 给右上角窗口控件让位。做成占位元素而不是 #bar 的 padding-right：
+           加了 overflow-x:auto 之后 padding 会计进 scrollWidth，100% 下就凭空多一条滚动条。 -->
+      <!-- 翻页胶囊（R3）：‹ 10 / 15 ›。以前是状态栏最右边两颗独立按钮，
+           而「这是第几张」和「能不能翻」本来就是一件事，拆成两处用户得来回看。
+           搬上来之后和「编辑」挨着 —— 都在回答「接下来看哪张」。
+           #prev / #next 的 id 不变：updateStatus() 还在设 disabled，快捷键也按 id 走。 -->
+      <span id="pager" hidden>
+        <button id="prev" type="button" class="pg" title="上一张（←）">‹</button>
+        <span id="stPage"></span>
+        <button id="next" type="button" class="pg" title="下一张（→）">›</button>
+      </span>
+      <!-- 编辑（2026-12-05 用户要求）：从左上角移到右侧，和「设置」挨着。
+           八个编辑工具 + 保存/导出/批量 + 撤销/重做都在这张菜单里。
+           它回答的是「对当前这张图做什么」，和「打开什么」不是一类动作。 -->
+      <button id="editBtn" type="button" aria-haspopup="menu" aria-expanded="false"
+              title="编辑这张图：裁剪 / 旋转 / 透视 / 标注 / 调色 / 扫描 / 抠图；保存 / 导出 / 撤销"><svg class="bi" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20h4.2L20 8.2 15.8 4 4 15.8z"/><path d="M14.6 5.2l4.2 4.2"/></svg>编辑 ▾</button>
+      <!-- 外观主题（2026-12-05 用户要求：并进设置）。按钮留在 DOM 里但不可见：
+           快捷键与旧判据还按 #themeBtn 取元素，视觉入口已经移到设置面板里。 -->
+      <button id="themeBtn" type="button" class="iconly" hidden aria-hidden="true" tabindex="-1"></button>
+      <button id="prefBtn" type="button" title="设置与快捷键（F1）" aria-label="设置"><svg class="bi" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3.1"/><path d="M12 3.2v2.1M12 18.7v2.1M4.4 7.8l1.8 1M17.8 15.2l1.8 1M4.4 16.2l1.8-1M17.8 8.8l1.8-1"/></svg>设置</button>
+      <span id="barPad" aria-hidden="true"></span>
+    </header>
+    <!-- 恢复提示条（F11 第三轮）。**不做成 toast**：toast 3 秒就走，
+         而这里要用户做决定（恢复 / 丢弃）。做成常驻条，两个按钮都在条上，
+         不点就一直留着 —— 用户刚开程序时可能正在看别的窗口。 -->
+    <div id="rec" hidden role="alert">
+      <span id="recText"></span>
+      <button id="recDo" type="button">恢复</button>
+      <button id="recNo" type="button">丢弃</button>
+    </div>
+    <!-- 文件夹工作台（F9，2026-12-04）：固定在左侧的树。
+         用 <nav> 而不是 <aside>：`body:has(aside:not([hidden]))` 是右侧工具面板让位
+         用的选择器（--dock），一个 aside 混进来会让画布凭空缩 320px。
+         宽度由 body.libopen 打开，画布/网格/胶片条按 --libly 让位 —— 和工具面板
+         同一套思路：树开着的时候不能盖住图片。 -->
+    <nav id="lib" hidden aria-label="文件夹工作台">
+      <div class="lh">
+        <span class="lt">工作台</span>
+        <button id="libAdd" type="button" class="iconly" title="添加文件夹（可多选）" aria-label="添加文件夹">+</button>
+        <button id="libRefresh" type="button" class="iconly" title="重新扫描已打开的文件夹（文件夹图片包含子文件夹）" aria-label="刷新">⟳</button>
+        <button id="libClose" type="button" class="iconly" title="收起工作台（F9）" aria-label="收起">×</button>
+      </div>
+      <div id="libList" class="llist" role="tree" aria-label="文件夹"></div>
+      <div id="libEmpty" class="lempty" hidden>
+        <div class="t">还没有打开文件夹</div>
+        <div class="h">可以一次选多个。<br>打开父文件夹时，子文件夹里的图也会一起列出来。</div>
+        <button id="libEmptyAdd" type="button" class="primary">添加文件夹…</button>
+      </div>
+      <div class="lf">
+        <button id="libNew" type="button" title="在选中的文件夹里新建子文件夹">新建文件夹…</button>
+        <button id="libReveal" type="button" title="在资源管理器中打开选中的文件夹">在资源管理器</button>
+      </div>
+    </nav>
+    <main id="stage" aria-label="图片查看区"><canvas id="cv" role="img" aria-label="查看区：未打开图片"></canvas>
+      <!-- 左右切图热区（P2-01）：画布两侧各一条 15% 宽的透明带，hover 时浮出圆形箭头。
+           为什么不做成常显按钮：图上常驻两颗大圆钮会持续抢视线，而「切上下张」有
+           ← → / 空格 三条键盘路径，鼠标用户只需要一个**看得见的暗示**。
+           只在 fit 态启用（放大态留着手势拖拽，热区会把「拖到边缘再看一点」变成翻页）。
+           首张/末张对应那侧直接隐藏 —— 翻页是首尾相接的，但点上「第一张的上一张」
+           会绕到最后一张，那不是用户在边缘左键时想要的。 -->
+      <button id="edgePrev" class="edge" type="button" hidden aria-label="上一张" title="上一张（←）"><span>‹</span></button>
+      <button id="edgeNext" class="edge" type="button" hidden aria-label="下一张" title="下一张（→）"><span>›</span></button>
+      <!-- 抠图的笔刷预览圈（2026-12-06 用户报「涂抹/擦除看不见笔刷多大」）。
+           光标本身是固定像素的 PNG，缩放和笔径都变不了；这里用一个跟着指针走的
+           圆圈把**真实笔径**画出来（含视图缩放），涂抹和擦除各用一种颜色描边。 -->
+      <div id="brushRing" hidden aria-hidden="true"></div>
+      <!-- 空状态（2026-12-04）：两份验收都判了「全新启动是一整块黑屏、没有一个字」。
+           这里给一个虚线框 + 两个主按钮 + 一句格式说明。
+           它盖在画布上而不是替掉画布：拖放仍然落在 #stage，拖拽遮罩照常工作；
+           卡片以外的区域 pointer-events:none，画布照常能拖能滚。 -->
+      <div id="empty">
+        <div class="card">
+          <div class="logo" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="3" y="4.5" width="18" height="15" rx="2.4"/>
+              <circle cx="8.6" cy="10" r="1.5"/>
+              <path d="M4 17.2l4.8-4.6 3.7 3.5 2.7-2.6L20 17.4"/>
+            </svg>
+          </div>
+          <div class="t1" id="emptyTitle">打开一张图片开始</div>
+          <div class="t2">把图片或文件夹直接拖进来，也可以按 <b>Ctrl+O</b> 选择文件</div>
+          <div class="btns">
+            <button id="emptyOpen" type="button" class="primary">打开图片</button>
+            <button id="emptyDir" type="button">打开文件夹</button>
+          </div>
+          <div class="hint">JPG · PNG · WebP · GIF · BMP · TIFF · HEIC · AVIF · ICO<br>按 F1 查看全部快捷键</div>
+        </div>
+      </div>
+      <!-- 文字编辑框。必须是真 textarea：中文输入法的 composition、候选窗、
+           系统级复制粘贴都要真 input；画布上自己画光标是「看起来像」而已。 -->
+      <textarea id="textEdit" spellcheck="false" hidden></textarea>
+    </main>
+    <!-- 虚拟网格（F2 ③）。三层各管一件事：
+         #gridScroll 是唯一的滚动容器（浏览器只管滚，不管内容多少）；
+         #gridSpace 只有高度，把滚动条撑成「真实总高度」；
+         #gridRows 里只放可视行 ±1，绝对定位，所以行数与 DOM 数无关。
+         框选矩形 #gridBox 挂在滚动容器里、跟着内容走，不跟视口走。 -->
+    <!-- 改名弹窗（F2 ⑤）。用自己画的而不是 window.prompt：Electron 渲染进程里
+         prompt() 直接抛错，而在主进程开原生对话框又要跨进程把「当前文件名」
+         「哪一项」传两遍，出错时还拿不到结构化原因（重名/保留字/只改了大小写）。 -->
+    <div id="rename" hidden>
+      <div class="rnbox" role="dialog" aria-modal="true" aria-labelledby="rnTitle">
+        <div id="rnTitle" class="rnt">重命名</div>
+        <input id="renameInput" type="text" spellcheck="false" autocomplete="off" aria-describedby="renameErr">
+        <div id="renameErr" class="rne" hidden></div>
+        <div class="rnf">
+          <button id="renameCancel" type="button">取消</button>
+          <button id="renameOk" type="button" class="primary">重命名</button>
+        </div>
+      </div>
+    </div>
+    <!-- 通用单行输入（新建文件夹）。和 #rename 分开的是一份状态、不是一套版式：
+         两者共用 .rnbox 这一盒样式（见 shell.css 的 :is(#rename,#ask)），
+         但 #rename 带着「renameFrom / 校验 / 失败留在框里重试」那一套，
+         把新建塞进去会让两条流程互相踩（比如新建失败后按 Esc 把改名也关了）。 -->
+    <div id="ask" hidden>
+      <div class="rnbox" role="dialog" aria-modal="true" aria-labelledby="askTitle">
+        <div id="askTitle" class="rnt">新建文件夹</div>
+        <input id="askInput" type="text" spellcheck="false" autocomplete="off" aria-describedby="askErr">
+        <div id="askErr" class="rne" hidden></div>
+        <div class="rnf">
+          <button id="askCancel" type="button">取消</button>
+          <button id="askOk" type="button" class="primary">确定</button>
+        </div>
+      </div>
+    </div>
+    <!-- 批量重命名（2026-12-05 R2 通用 1：两个页签合并成一页）
+         用户原话：「把按模板和逐张填写合并到一起，共用一个内容，直接用第一个列表框，
+         加上缩略图，直接操作就可以，第二种方式不用标出来」。
+         于是：上面一栏「名称 + 序号」是整批的规则；下面列表每行 = 缩略图 + 原名 + 新名框。
+         新名框**默认空着**，模板算出的名字放在 placeholder 里 ——
+         空 = 跟模板走，写了字 = 这一行单独用你写的。 -->
+    <div id="brename" class="brnlayer" hidden>
+      <div class="brnbox brnwide" role="dialog" aria-modal="true" aria-labelledby="brnTitle">
+        <!-- 标题里的文字单独一个 span：导出模式要改成「导出文件名」，
+             而「（N 张）」那一段两种模式都要留着。直接改 textContent 会把计数一起冲掉。 -->
+        <div id="brnTitle" class="brnt"><span id="brnTitleTxt">批量重命名</span> <span id="brnCount"></span></div>
+        <div id="brnPaneTpl">
+          <div class="brnrow">
+            <span>名称</span>
+            <input id="brnName" type="text" spellcheck="false" autocomplete="off" placeholder="留空 = 用每一张原来的名字">
+          </div>
+          <div class="brnrow2 brnseq">
+            <label class="brnck"><input id="brnSeq" type="checkbox" checked><span>加序号</span></label>
+            <label><span>起始</span><input id="brnStart" type="number" min="0" max="99999" value="1"></label>
+            <label><span>补零</span><input id="brnPad" type="number" min="0" max="8" value="3"></label>
+          </div>
+          <div class="brnhint" id="brnExample">下面的清单会跟着上面这一栏走；想单独改某一张，直接在它那一行里写名字。</div>
+        </div>
+        <input id="brnTpl" type="hidden" value="{name}_{n}">
+        <div id="brnErr" class="brne" hidden></div>
+        <div id="brnList" class="brnlist"></div>
+        <div class="brnf">
+          <button id="brnClear" type="button" title="清空名称栏与每一行手写的名字">清空</button>
+          <span class="brnsp"></span>
+          <button id="brnCancel" type="button">取消</button>
+          <button id="brnOk" type="button" class="primary">重命名</button>
+        </div>
+      </div>
+    </div>
+    <div id="brot" class="brnlayer" hidden>
+      <div class="brnbox" role="dialog" aria-modal="true" aria-labelledby="brotTitle">
+        <div id="brotTitle" class="brnt">批量旋转 <span id="brotCount"></span></div>
+        <label class="brnrow">
+          <span>角度</span>
+          <input id="brotAngle" type="number" min="-360" max="360" step="0.5" value="90">
+        </label>
+        <div class="brnquick">
+          <button type="button" data-a="-90">−90°</button>
+          <button type="button" data-a="90">+90°</button>
+          <button type="button" data-a="180">180°</button>
+          <button type="button" data-a="0.5">+0.5°</button>
+        </div>
+        <div class="brnrow2">
+          <label><span>填色（非直角时）</span><input id="brotBg" type="color" value="#ffffff"></label>
+        </div>
+        <div class="brnhint">
+          原地改写选中的文件：先把每一张都写成同目录的临时文件，全部成功后才一次性换上去。
+          任何一张失败，整批不动。会重新编码（JPG 有轻微损失），EXIF 方向被写正，其余元数据清掉。
+        </div>
+        <div id="brotList" class="brnlist"></div>
+        <div id="brotErr" class="brne" hidden></div>
+        <div class="brnf">
+          <button id="brotCancel" type="button">取消</button>
+          <button id="brotOk" type="button" class="primary">旋转</button>
+        </div>
+      </div>
+    </div>
+    <div id="confirm" hidden>
+      <div class="cfbox" role="alertdialog" aria-modal="true" aria-labelledby="cfTitle" aria-describedby="cfMsg">
+        <div id="cfTitle" class="cft"></div>
+        <div id="cfMsg" class="cfm"></div>
+        <div id="cfHint" class="cfh" hidden></div>
+        <div class="cfw">
+          <button id="cfCancel" type="button">取消</button>
+          <!-- 三选一才用（R2 通用 23 / 9 / 25）：保存并切换 / 保存、不保存、取消。
+               两选一的调用方（删除确认等）把它藏起来，布局不变。 -->
+          <button id="cfAlt" type="button" class="primary" hidden></button>
+          <button id="cfOk" type="button" class="danger">删除到回收站</button>
+        </div>
+      </div>
+    </div>
+    <section id="grid" hidden>
+      <!-- 网格操作条（2026-12-04，照 2.1.0 的图库版式）：
+           旧版的「全选/复制/剪切/粘贴/重命名/删除 + 已选 N + 尺寸档」是常驻的一行，
+           而 3.0 换壳后这些只能靠右键 —— 用户报「排版不如旧版顺手」多半就是这里：
+           一批图要删，得先框选再右键再找「删除」，中间还隔着一个菜单。
+           2026-12-05 用户反馈：左边「图片库 · N 张」和状态栏的「全部 N 张」重复，
+           还把中间六颗按钮挤到竖排。左段整块去掉，中间那段不再换行。 -->
+      <div id="gbar">
+        <span class="gb-m">
+          <button id="gAll" type="button" title="全选 / 取消全选（Ctrl+A）">全选</button>
+          <button id="gCopy" type="button" title="复制（Ctrl+C）">复制</button>
+          <button id="gCut" type="button" title="剪切（Ctrl+X）">剪切</button>
+          <button id="gPaste" type="button" title="粘贴到当前文件夹（Ctrl+V）">粘贴</button>
+          <button id="gRen" type="button" title="重命名（F2）">重命名</button>
+          <button id="gDel" type="button" title="删除到回收站（Del）">删除</button>
+        </span>
+        <span class="gb-r">
+          <!-- 搜索（2026-12-06 用户要求「直接把搜索实现」）。
+               范围 = 树上选中的那个节点（含子文件夹）已经铺进网格的那份清单，
+               不重扫磁盘 —— 每敲一个字母 readdir 一次，2000 张的目录会卡。
+               占位文案里的「在…中搜索」由 main.ts 按当前节点写，用户才不会
+               以为搜的是整个硬盘。
+               排序不在这里：工作台的顺序只有一条规则（按文件夹分块，见
+               shared/order.ts 的 groupByFolder），不提供「按日期/大小」那几档。 -->
+          <span id="gFind" class="gfind">
+            <svg class="gi" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><circle cx="6.9" cy="6.9" r="4.4"/><path d="M10.2 10.2L14 14"/></svg>
+            <input id="gSearch" type="text" autocomplete="off" spellcheck="false"
+                   placeholder="搜索文件名" aria-label="搜索文件名">
+            <button id="gSearchClear" type="button" class="gx" title="清空搜索（Esc）"
+                    aria-label="清空搜索" hidden>×</button>
+          </span>
+          <!-- 聚焦（R9 用户要求）：把「正在单张浏览的那张」在工作台里滚到眼前。
+               「在 2000 张里找刚才看的那张」是这一版最费眼的动作，靠滚动条找不现实。 -->
+          <button id="gFocus" type="button" class="iconly" title="定位到正在浏览的那张图"
+                  aria-label="定位当前图片"><svg class="gi" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><circle cx="8" cy="8" r="4.6"/><circle cx="8" cy="8" r="1.3" fill="currentColor" stroke="none"/><path d="M8 1.2v2.2M8 12.6v2.2M1.2 8h2.2M12.6 8h2.2"/></svg></button>
+          <!-- 尺寸档折叠（R9 用户要求 a–f 里的 b）：四颗常驻按钮折成一颗，显示当前档。
+               `#gSizes` 那颗药丸留在 DOM 里但 hidden —— 门禁用 `#gSizes button[data-tile]`
+               点它们（程序化 click 不看可见性），删掉就要跟着改四处判据。 -->
+          <button id="gSizeBtn" type="button" aria-haspopup="menu" aria-expanded="false"
+                  title="缩略图大小"><span id="gSizeLbl">中</span><svg class="gi" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.6 6.4L8 9.8l3.4-3.4"/></svg></button>
+          <span id="gSizes" class="gseg" role="group" aria-label="缩略图大小" hidden></span>
+          <!-- 已选 N 张已搬到顶栏 #barSel（R9）；这里留一个空的 #gSel，
+               旧脚本（tools/qa23.js）按 id 取它断言文本，删掉会抛错。 -->
+          <span id="gSel" hidden></span>
+        </span>
+      </div>
+      <!-- 空文件夹的提示（2026-12-04 用户要求）：工作台里点到一个没有图的目录时，
+           图片区不能只是一片底色 —— 那和「正在加载」分不开，用户会反复点。 -->
+      <div id="gridEmpty" hidden>
+        <div class="ge-box">
+          <div class="ge-t" id="gridEmptyTitle"></div>
+          <div class="ge-h">子文件夹里也没有图片。换个文件夹，或者把图片拖进来。</div>
+        </div>
+      </div>
+      <div id="gridScroll">
+        <div id="gridSpace"></div>
+        <div id="gridRows"></div>
+        <div id="gridBox" hidden></div>
+      </div>
+    </section>
+    <!-- 胶片条：横向缩略图。缩略图懒加载（只有滚进视口的才请求），
+         285 张的目录不会一次打 285 次 IPC。数据源是同目录扫描的结果。 -->
+    <div id="film" hidden><div id="filmRail"></div></div>
+    <!-- 状态栏：<footer> 自带 contentinfo，读屏器会报「内容信息」，但用户不知道那是状态栏。
+         加个名字就够；**不加 role="status"** —— 那是 live region，翻页时每张图都会把
+         「1920×1080 3/48」念一遍，比不念更烦人。 -->
+    <footer id="status" aria-label="状态栏">
+      <!-- 模式标签（2026-12-04，照 2.1.0 状态栏左侧的「预览 / 图库」小标签）。
+           合并之后「我在哪个视图」比以往更重要：工作台是网格、其余是单张，
+           而两种视图的顶栏缩放组会整组消失 —— 没有一个固定位置的标签，
+           用户切过去的第一秒是不知道自己在哪的。 -->
+      <span id="stMode" hidden>预览</span>
+      <!-- P2-15：`就绪` 这三个字常驻在状态栏最左边，占着宽度却什么都没说 ——
+           它只在真有进度时（导出 x/y、保存中）才有内容，平时是空的，
+           位置由后面的 #stIndex 自然顶上来。 -->
+      <span id="phase"></span>
+      <!-- 位置：单张态里搬去顶栏的翻页胶囊（#stPage），这一格只在工作台用（「已选 N」）。
+           **元素与文案都不改**：门禁读它做「空态必须是空串」的断言，删了会抛错。
+           显示与否交给 CSS（#status #stIndex 默认不显示，body.gridmode 才显示）。 -->
+      <span id="stIndex"></span>
+      <span id="stSize"></span>
+      <!-- 窗口尺寸（R3 新增）：用户报「26% 到底是相对窗口还是相对原图」时说不清 ——
+           把画布可用区写出来，26% 的分母就是这一格。 -->
+      <span id="stWin"></span>
+      <!-- 缩放比从顶栏搬下来，和「原图多大 / 画布多大」排在一起：
+           这三个数是同一个换算关系里的三个量，分开摆就得来回找。 -->
+      <span id="zoom">—</span>
+      <span id="stBytes"></span>
+      <span id="stPath"></span>
+      <!-- #timing 必须排在 #spacer 左边。它原先在按钮右侧，文案在「空」和
+           「首帧 1234ms（sharp 456 / 解 789 / 屏 12）」之间摆（宽 0–230px），
+           于是三个按钮被它推着横向漂 278.9px（门禁 status/btn-stable 量到的）。
+           放在左组之后，按钮就锚在右边缘不动了（P1-04）。 -->
+      <!-- 动图控制（P1-01）：只在当前图是动图时出现。放在 #timing 左边（左组内），
+           出现/消失只推动弹性空白与 #timing，右侧三个按钮仍锚在右边缘（P1-04 的教训）。 -->
+      <span id="animBox" hidden>
+        <button id="animPlay" class="nav" type="button" title="播放/暂停动图（K）" aria-pressed="true">❚❚</button>
+        <span id="animCount"></span>
+      </span>
+      <span id="timing"></span>
+      <span id="spacer"></span>
+      <!-- ‹ › 已搬去顶栏的 #pager（R3）。这里不再有翻页按钮：
+           状态栏只回答「现在这张是什么」，不回答「接下来看哪张」。 -->
+      <!-- 胶片条开关（P1-03，2026-12-06 重新上线）。位置信息是「持续可见」的需求、
+           不是临时操作，所以单张里常显（可手动收起，状态记住）；编辑里默认关，
+           靠这颗按钮唤出（96px 在编辑态太贵，而它只是低频需求）；工作台里 disabled ——
+           那边自己就是缩略图墙，再挂一条带子只是重复。 -->
+      <button id="filmBtn" class="nav" type="button" title="展开胶片条（L）" aria-pressed="false">列表</button>
+    </footer>
+  </div>
+  <!-- 拖放遮罩：只有带 Files 的拖动才显示。pointer-events:none 让 drop 事件
+       落在 window 上，而不是被遮罩吃掉（遮罩只是视觉反馈）。 -->
+  <div id="drop" hidden><div class="tip">松开以打开<span>图片或文件夹</span></div></div>
+  <!-- 全屏提示：工具栏在真全屏时收起，不提示一句用户会以为界面坏了 -->
+  <div id="fshint">全屏 · F11 或 Esc 退出</div>
+  <!-- 提示条：拖进来不支持的文件、打不开、目录没图片。role=status 让屏幕阅读器
+       也能读到（不抢焦点，不打断当前操作）。 -->
+  <div id="toast" role="status" aria-live="polite" hidden></div>
+  <!-- 右键菜单：DOM 实现而不是原生 Menu，因为要跟着主题换色（原生菜单在 Windows 上跟系统主题走，
+       浅色主题里会冒出一块深色菜单），而且这样门禁能直接读到菜单项做断言。 -->
+  <div id="menu" role="menu" hidden></div>
+  <!-- 二级菜单（「编辑 ▸」）。单独一层而不是 #menu 的子元素 ——
+       #menu 有 overflow 裁剪，子菜单伸到菜单外会被切掉。 -->
+  <div id="submenu" role="menu" hidden></div>
+  <!-- 属性弹窗：内容由 JS 按 statPath / imgSize 填，这里只留骨架 -->
+  <div id="props" hidden>
+    <div class="box" role="dialog" aria-modal="true" aria-labelledby="propsTitle">
+      <div class="title" id="propsTitle">属性</div>
+      <div class="body"></div>
+      <div class="actions"><button type="button" class="ok">关闭</button></div>
+    </div>
+  </div>
+  <!-- 裁剪面板（F3）。浮动在画布右侧而不是挤进 flex 布局：面板一出现就把画布改窄，
+       会让已经算好的视图比例整体跳一下，用户第一眼看到的是「图突然变小」，不是「开始裁剪」。
+       面板自己 no-drag（顶栏是 drag 区，虽然这里是 fixed 定位的独立元素，仍显式关掉）。 -->
+  <!-- 裁剪旋转（2026-12-05 R2「裁剪/旋转合并」）。
+       为什么合成一个：两个面板同位置、同宽度、入口也是同一张菜单里的两项，用户要在
+       「先转正再裁」之间来回，只能关一个开另一个 —— 而进来一次就会重新烘一次位图。
+       合成之后标题栏、撤销组、完成、底部操作条都只有一份。
+
+       为什么同一时刻只有一段占着画布：裁剪框是文档坐标里的**轴对齐**矩形，
+       而旋转之后整个坐标系转过来了，裁剪框叠在转过的图上必然歪。
+       所以切换页签 = 一次落地：切到「裁剪」会把待烘的角度烘进文档（退出时若一张都没裁则回滚，
+       见 cropKeepRot / restoreRotAfterCrop；判据 crop/cancel-keeps-rot 钉着这条契约）。
+       页签本身可折叠：点当前这一段就把身子收起来，只留标题与底部操作条。 -->
+  <aside id="crop" hidden aria-label="裁剪旋转">
+    <div class="cph">
+      <div class="cpht"><span class="cpt">裁剪旋转</span><span class="cpsub"><b id="cropDims">—</b><b id="rotDims" hidden>—</b></span></div>
+      <span class="undorr" role="group" aria-label="撤销与重做"><button class="undob" type="button" data-und="undo" title="撤销（Ctrl+Z）" aria-label="撤销">↶</button><button class="undom" type="button" data-und="more" title="撤销选项" aria-label="撤销选项">▾</button><button class="undob" type="button" data-und="redo" title="重做（Ctrl+Y）" aria-label="重做">↷</button></span>
+    <span class="cpdw"><button class="cpdone" type="button" data-done="ctApply" title="完成：应用 → 保存（写回原文件）→ 收起。另存一份用右边 ▾">完成</button><button class="cpdd" type="button" data-drop="1" title="保存 / 另存为 / 放弃更改" aria-label="保存方式" aria-haspopup="true" aria-expanded="false">▾</button><div class="cpdm" id="cpDrop" role="menu" hidden><button type="button" role="menuitem" data-save="save">保存</button><button type="button" role="menuitem" data-save="as">另存为</button><button type="button" role="menuitem" data-save="discard">放弃更改</button></div></span>
+    <button class="pxclose" type="button" data-x="crop" title="关闭（Esc）" aria-label="关闭">×</button></div>
+    <!-- 页签：两段用一个 role=tablist 的条。不是「两套控件上下堆着」——
+         用户当前在改什么，必须由这里一眼看出来（裁剪框和旋转的坐标系不一样）。 -->
+    <div class="cttabs" role="tablist" aria-label="裁剪旋转">
+      <button id="ctHdCrop" class="cttab on" type="button" role="tab" aria-selected="true" aria-expanded="true" aria-controls="secCrop">
+        <span class="ctta" aria-hidden="true">▾</span><span class="cttn">裁剪</span><span class="ctts" id="ctSumCrop">—</span>
+      </button>
+      <button id="ctHdRot" class="cttab" type="button" role="tab" aria-selected="false" aria-expanded="false" aria-controls="rot">
+        <span class="ctta" aria-hidden="true">▾</span><span class="cttn">旋转</span><span class="ctts" id="ctSumRot">0°</span>
+      </button>
+    </div>
+    <section id="secCrop" class="ctbody" role="tabpanel" aria-labelledby="ctHdCrop">
+    <!-- 面板顺序（2026-12-05 用户要求）：预设尺寸 → 比例 → 形状 → 插值/锐化；输出/结果在底部共用条。
+         各段之间用 .cpdiv 分隔线隔开：每一段回答一个问题，线是「这一段说完了」的信号。 -->
+    <label class="cpl"><span>预设</span><select id="cropPreset" aria-label="预设尺寸"></select></label>
+    <div class="cpdiv" aria-hidden="true"></div>
+    <div id="cropRatios" class="cpseg" role="group" aria-label="裁剪比例"></div>
+    <div class="cpdiv" aria-hidden="true"></div>
+    <!-- 形状（2026-12-05 R2 裁剪 5/6）：顺序 = 保存形状 → 形状按钮 → 已保存形状。
+         三个形状：自定义（矩形，双击框边即加顶点）/ 圆形 / 菱形。
+         「保存形状」放最上：它是「把当前这个存下来」的动作，读起来先有来源再有结果。 -->
+    <div class="cprow acts cpsave">
+      <button id="cropShapeSave" type="button" title="把当前的形状存起来，下次一键套用（最多 3 个）">保存形状</button>
+    </div>
+    <div id="cropShapes" class="rq" role="group" aria-label="裁剪形状"></div>
+    <div id="cropShapeSaved" class="rq" role="group" aria-label="已保存的形状"></div>
+    <div class="cpdiv" aria-hidden="true"></div>
+    <!-- 印刷预设（A4/A5）是「物理尺寸 + 目标 dpi」，原图不够大时默认**不放大**：
+         降 dpi、尺寸如实变小，面板报有效 dpi。要插值必须显式勾这两个（P1-50）。 -->
+    <label class="cpchk" title="插值不产生信息，只会产生模糊；默认关闭">
+      <input id="cropUp" type="checkbox"><span>允许插值放大</span>
+    </label>
+    <label class="cpchk" title="放大后做一次轻锐化，治 lanczos 在文字边缘的振铃">
+      <input id="cropSharpen" type="checkbox"><span>放大后轻锐化</span>
+    </label>
+    </section>
+    <section id="rot" class="ctbody" role="tabpanel" aria-labelledby="ctHdRot" hidden>
+    <!-- 快捷旋转（2026-12-05 R2 旋转 3/4/6）：拉线在最左、默认关；
+         辅助线按钮撤掉（旋转不需要叠三分线，裁剪那边有）。
+         拉线关着时画布拖动是平移，不是求角度 —— 见 rotate.setLineOn 的注释。 -->
+    <div id="rotQuick" class="rq" role="group" aria-label="快捷旋转">
+      <button id="rotLine" type="button" aria-pressed="false" title="打开后可以在画面上沿着一条该平的边拖一下，松手就转正">拉线</button>
+      <button id="rotCCW" type="button" title="逆时针 90°（减 90）">↺ 90°</button>
+      <button id="rotCW" type="button" title="顺时针 90°（加 90）">↻ 90°</button>
+      <button id="rot180" type="button" title="转 180°">180°</button>
+      <button id="rotFH" type="button" title="水平镜像：左右翻">水平翻</button>
+      <button id="rotFV" type="button" title="垂直镜像：上下翻">垂直翻</button>
+    </div>
+    <div class="cprow cpin">
+      <span class="cplb">角度</span>
+      <input id="rotAngle" type="text" inputmode="text" spellcheck="false" autocomplete="off" aria-label="旋转角度，−180 到 180">
+      <span class="cu">度</span>
+    </div>
+    <input id="rotRange" type="range" min="-180" max="180" step="0.1" value="0" aria-label="旋转角度滑杆">
+    <label class="cpl"><span>背景</span>
+      <select id="rotBg" aria-label="透明像素填什么颜色">
+        <option value="transparent">透明</option>
+        <option value="#ffffff">白色</option>
+        <option value="#000000">黑色</option>
+      </select>
+      <!-- 吸管（P1-12）：白/黑两档覆盖不了「纸是浅米色」这类场景，
+           从画面上取一个颜色比让用户去记色号现实得多。 -->
+      <button id="rotPick" type="button" title="从画面上取一个颜色作为背景">吸管</button>
+      <!-- 调色盘（2026-12-05 R2 旋转 5）：吸管旁边再给一个标准取色器 ——
+           取色只能取画面上已有的，用户想要的往往是「纯白」或某个品牌色。 -->
+      <input id="rotBgPick" type="color" value="#ffffff" aria-label="背景色（调色盘）" title="背景色：转过的角用什么颜色填">
+    </label>
+    <!-- 输出范围只保留「外接」（2026-12-04 用户要求）：
+         「裁掉角」与「指定比例」是同一件事的两种自动裁切，跟裁剪面板重复，
+         而旋转本身要回答的只是「转多少度」。档位按钮与比例下拉一起撤掉，
+         状态机里 mode 恒为 out（见 rotate.ts open()）。 -->
+    </section>
+    <!-- 底部共用操作条（R2 裁剪/旋转合并的「共用输出/结果/重置/应用」）：
+         同一个位置、同一组标签，内容跟着当前页签走。两组按钮各自保留独立的元素，
+         是因为两条状态机的「应用」语义不同（裁剪换文档并收面板、旋转只记 pending），
+         共用一个按钮只会让两条路在一个 id 上打架。 -->
+    <div id="ctFootCrop" class="ctfoot">
+      <div class="cpdiv" aria-hidden="true"></div>
+      <div class="cprow cpin">
+        <span class="cplb">输出</span>
+        <input id="cropW" type="text" inputmode="numeric" spellcheck="false" autocomplete="off" aria-label="输出宽度">
+        <span class="cx">×</span>
+        <input id="cropH" type="text" inputmode="numeric" spellcheck="false" autocomplete="off" aria-label="输出高度">
+        <span class="cu">px</span>
+      </div>
+      <div id="cropNote" class="cpn" hidden></div>
+      <div class="cprow cpres"><span class="cplb">结果</span><b id="cropOut">—</b></div>
+    </div>
+    <div id="ctFootRot" class="ctfoot" hidden>
+      <div class="cpdiv" aria-hidden="true"></div>
+      <div id="rotNote" class="cpn" hidden></div>
+      <div class="cprow cpres"><span class="cplb">结果</span><b id="rotOut">—</b><span id="rotBox" class="cpx">—</span></div>
+    </div>
+    <div class="cpdiv" aria-hidden="true"></div>
+    <div id="ctActsCrop" class="cprow acts">
+      <button id="cropReset" type="button">重置</button>
+      <button id="cropCancel" type="button">取消</button>
+      <button id="cropApply" type="button" class="primary">应用</button>
+    </div>
+    <div id="ctActsRot" class="cprow acts" hidden>
+      <button id="rotReset" type="button">重置</button>
+      <button id="rotCancel" type="button">取消</button>
+      <button id="rotApply" type="button" class="primary" disabled title="旋转不需要应用：角度直接生效，用重置/保存/放弃控制">应用</button>
+    </div>
+  </aside>
+  <!-- F5.5 透视：拖四个角，把四边形拉成正矩形。
+       主画面拖框、结果在右下角预览窗里 —— 反过来（主画面直接显示结果）时
+       四个手柄会落在结果矩形的四角上，而那四个角永远铺满视口，没有东西可拖。 -->
+  <aside id="ps" hidden aria-label="透视矫正">
+    <div class="cph">
+      <div class="cpht"><span class="cpt">透视矫正</span><span class="cpsub"><b id="psDims">—</b></span></div>
+      <span class="undorr" role="group" aria-label="撤销与重做"><button class="undob" type="button" data-und="undo" title="撤销（Ctrl+Z）" aria-label="撤销">↶</button><button class="undom" type="button" data-und="more" title="撤销选项" aria-label="撤销选项">▾</button><button class="undob" type="button" data-und="redo" title="重做（Ctrl+Y）" aria-label="重做">↷</button></span>
+    <button class="cpdone" type="button" data-done="psApply" title="应用并收起：框内区域写进文档（底部的「应用」只应用、不收起）">应用并收起</button>
+    <button class="pxclose" type="button" data-x="ps" title="关闭（Esc）" aria-label="关闭">×</button></div>
+    <div id="psNote" class="cpn" hidden></div>
+    <div class="cprow cpres"><span class="cplb">输出</span><b id="psOut">—</b><span class="cpx">像素</span></div>
+    <div class="cprow acts">
+      <button id="psGuide" type="button" class="on" title="框内三分线，帮着对齐">三分线</button>
+      <button id="psReset" type="button">重置</button>
+      <button id="psCancel" type="button">取消</button>
+      <button id="psApply" type="button" class="primary" disabled title="把框内区域拉成正矩形，写进文档（导出时从源文件重放）；面板留着继续调">应用</button>
+    </div>
+    <!-- 结果预览（P1-07）：原来钉在画布右下角（position:fixed + right:--dock），
+         正好压住四个角里最难拖的那个 —— 用户想调右下角，先得躲一块浮层。
+         现在放进右栏的常规流：宽度跟面板走，高度按 4:3，下面是「完成」。
+         面板根本不打开时它是 hidden，不会占位。 -->
+    <div id="psPrev" hidden aria-label="透视结果预览">
+      <canvas id="psPrevCv"></canvas>
+      <span class="pspv">预览</span>
+    </div>
+  </aside>
+
+  <!-- F6 标注面板。和裁剪/旋转/拉平/透视同位置同宽度（五个工具互斥）。
+       与其它四个面板的区别：它没有「应用/取消一组参数」，场景是**常驻**的 ——
+       「完成」只是收起面板，图元还在图上，下次进来继续改。所以按钮叫「完成」不叫「应用」。 -->
+  <aside id="an" hidden aria-label="标注">
+    <div class="cph">
+      <div class="cpht"><span class="cpt">标注</span><span class="cpsub">场景 <b id="anCount">0</b> 个</span></div>
+      <span class="undorr" role="group" aria-label="撤销与重做"><button class="undob" type="button" data-und="undo" title="撤销（Ctrl+Z）" aria-label="撤销">↶</button><button class="undom" type="button" data-und="more" title="撤销选项" aria-label="撤销选项">▾</button><button class="undob" type="button" data-und="redo" title="重做（Ctrl+Y）" aria-label="重做">↷</button></span>
+    <button class="cpdone" type="button" data-done="anApply" title="收起面板，图元留在图上">收起</button>
+    <button class="pxclose" type="button" data-x="an" title="关闭（Esc）" aria-label="关闭">×</button></div>
+    <div id="anTools" class="rq rq4" role="group" aria-label="图元工具">
+      <button id="anArrow" type="button" class="on" data-kind="arrow" title="箭头：按住拖出方向（两个端点各拖各的）">箭头</button>
+      <button id="anLine" type="button" data-kind="line" title="直线">直线</button>
+      <button id="anRect" type="button" data-kind="rect" title="矩形：默认空心，可开填充">矩形</button>
+      <button id="anEllipse" type="button" data-kind="ellipse" title="椭圆">椭圆</button>
+      <button id="anPen" type="button" data-kind="pen" title="画笔：按住自由画，松手成一条线">画笔</button>
+      <button id="anText" type="button" data-kind="text" title="文字：单击画面直接打字（Enter 换行，Ctrl+Enter 完成）">文字</button>
+      <button id="anMosaic" type="button" data-kind="mosaic" title="马赛克：拖一个框，框里的像素被方块化（用于遮挡）">马赛克</button>
+      <button id="anHighlight" type="button" data-kind="highlight" title="高亮：半透明荧光笔，压在字上仍然看得见字">高亮</button>
+    </div>
+    <!-- 色块只声明 data-color，**不在 HTML 里写 inline style**：
+         这道壳的 CSP 是 `style-src 'self'`（见 shared/constants.ts），
+         style 属性里的 background 会被整条丢掉 —— 于是七个色块全是灰的，
+         只有选中态还有一圈 accent（2026-12-05 R2 反馈 4 就是这么来的）。
+         颜色由 bindAnnotPanel() 用 CSSOM 写进 el.style（CSSOM 不受 CSP 限制）。 -->
+    <div id="anSw" role="group" aria-label="颜色">
+      <button class="sw on" type="button" data-color="#ff3b30" title="红"></button>
+      <button class="sw" type="button" data-color="#ffcc00" title="黄"></button>
+      <button class="sw" type="button" data-color="#34c759" title="绿"></button>
+      <button class="sw" type="button" data-color="#0a84ff" title="蓝"></button>
+      <button class="sw" type="button" data-color="#af52de" title="紫"></button>
+      <button class="sw" type="button" data-color="#ffffff" title="白"></button>
+      <button class="sw" type="button" data-color="#000000" title="黑"></button>
+      <input id="anColorPick" type="color" value="#ff3b30" aria-label="自定义颜色" title="自定义颜色">
+    </div>
+    <!-- 设置按工具归属显示。线宽只属于线/箭头/画笔和矩形/椭圆的边；
+         文字没有线宽与填充；马赛克把同一维度叫「格子」；高亮把同一维度叫「圆角」。
+         隐藏用 hidden（不改 DOM 顺序，判据与老探针仍能按 id 找到控件）。 -->
+    <div id="anWidthRow" class="cprow">
+      <span class="cplb" id="anWidthLab">线宽</span>
+      <input id="anWidth" type="range" min="1" max="100" step="1" value="8" aria-label="线宽（文档像素）">
+      <b id="anWidthVal">8</b>
+    </div>
+    <div id="anFillRow" class="cprow">
+      <span class="cplb">填充</span>
+      <input id="anAlpha" type="range" min="0" max="100" step="1" value="40" aria-label="填充不透明度">
+      <b id="anAlphaVal">40%</b>
+      <label class="ck cpl" title="只有矩形/椭圆有填充"><input id="anFill" type="checkbox">铺色</label>
+    </div>
+    <div id="anCellRow" class="cprow" hidden>
+      <span class="cplb">格子</span>
+      <input id="anCell" type="range" min="3" max="100" step="1" value="12" aria-label="马赛克格子大小（文档像素）">
+      <b id="anCellVal">12</b>
+    </div>
+    <div id="anHiAlphaRow" class="cprow" hidden>
+      <span class="cplb">透明度</span>
+      <input id="anHiAlpha" type="range" min="5" max="100" step="1" value="40" aria-label="高亮透明度">
+      <b id="anHiAlphaVal">40%</b>
+    </div>
+    <div id="anHiRadiusRow" class="cprow" hidden>
+      <span class="cplb">圆角</span>
+      <input id="anHiRadius" type="range" min="0" max="24" step="1" value="4" aria-label="高亮圆角半径（文档像素）">
+      <b id="anHiRadiusVal">4</b>
+    </div>
+    <!-- 文字选项：只在「文字」工具或选中一条文字时出现，否则占着面板却没东西可调。
+         的顺序是用户点名的：底色 → 字体/字号/描边/选中段 → 对齐/行距/拆行/字距。 -->
+    <div id="anTextOpts" hidden>
+      <div class="cprow">
+        <span class="cplb">底色</span>
+        <input id="anBg" type="color" value="#ffffff" aria-label="底色">
+        <label class="ck cpl" title="在文字后面铺一块底色"><input id="anBgOn" type="checkbox">开</label>
+      </div>
+      <div class="cprow">
+        <span class="cplb">字体</span>
+        <select id="anFontFam" aria-label="字体">
+          <option value="">雅黑（默认）</option>
+          <option value="SimHei">黑体</option>
+          <option value="SimSun">宋体</option>
+          <option value="KaiTi">楷体</option>
+          <option value="Arial">Arial</option>
+          <option value="Times New Roman">Times New Roman</option>
+          <option value="Consolas">Consolas</option>
+        </select>
+      </div>
+      <div class="cprow">
+        <span class="cplb">字号</span>
+        <input id="anFont" type="range" min="8" max="240" step="1" value="36" aria-label="字号（文档像素）">
+        <b id="anFontVal">36</b>
+      </div>
+      <div class="cprow">
+        <span class="cplb">描边</span>
+        <input id="anStroke" type="color" value="#000000" aria-label="描边颜色">
+        <input id="anStrokeW" type="range" min="0" max="24" step="1" value="0" aria-label="描边宽度">
+        <b id="anStrokeVal">0</b>
+      </div>
+      <div class="cprow" id="anSegRow" title="先在文字里选中一段，再点这几个按钮（对选中段落生效）">
+        <span class="cplb">选中段</span>
+        <div id="anSegOps" class="rq rq3" role="group" aria-label="选中段的富文本">
+          <button type="button" id="anSegB" title="选中部分加粗（Ctrl+B）"><b>粗</b></button>
+          <button type="button" id="anSegI" title="选中部分倾斜（Ctrl+I）"><i>斜</i></button>
+          <button type="button" id="anSegC" title="选中部分换颜色">色</button>
+        </div>
+        <input id="anSegColor" type="color" value="#e04a2f" aria-label="选中部分的文字颜色">
+      </div>
+      <div class="cprow">
+        <span class="cplb">对齐</span>
+        <div id="anAlign" class="rq rq4" role="group" aria-label="对齐">
+          <button type="button" class="on" data-align="left" title="左对齐">左</button>
+          <button type="button" data-align="center" title="居中">中</button>
+          <button type="button" data-align="right" title="右对齐">右</button>
+        </div>
+      </div>
+      <div class="cprow">
+        <span class="cplb">行距</span>
+        <input id="anLh" type="range" min="0.8" max="2.4" step="0.02" value="1.18" aria-label="行距倍数">
+        <b id="anLhVal">1.18</b>
+      </div>
+      <div class="cprow">
+        <span class="cplb">拆行</span>
+        <input id="anMaxW" type="range" min="0" max="1600" step="20" value="0" aria-label="自动折行宽度，0 表示不折行">
+        <b id="anMaxWVal">关</b>
+      </div>
+      <div class="cprow">
+        <span class="cplb">字距</span>
+        <input id="anLs" type="range" min="-20" max="60" step="1" value="0" aria-label="字距（文档像素）">
+        <b id="anLsVal">0</b>
+      </div>
+    </div>
+    <div id="anHint" class="cpn" hidden></div>
+    <div class="cprow acts">
+      <button id="anDup" type="button" title="再制一份（Ctrl+D），往右下错开 16px">再制</button>
+      <button id="anCutAn" type="button" title="剪切选中的图元（Ctrl+X），再按 Ctrl+V 粘贴；只是想复制一份用「再制」">剪切</button>
+      <button id="anPasteAn" type="button" title="粘贴（Ctrl+V），往右下错开 16px">粘贴</button>
+    </div>
+    <!-- 分组（P1-22 第二轮）。
+         Shift+单击加选（选中一个之后继续加点），成组之后点任意一个成员都选中整组 ——
+         这是「隐式组」：没有单独的「进入组内编辑」状态，想单独改一个就解组。
+         为什么不做组内双击进入：那需要在选择模型里再加一层「当前编辑的组」，
+         而解组→改→再成组的代价只有两次点击。
+         「吸附」按钮已撤（R2-D7）：吸附会让拖动「跳一格」，用户要的是**看得出对齐**
+         而不是替他对齐 —— 现在拖动时画辅助线，位置完全跟手。 -->
+    <div class="cprow acts">
+      <button id="anGroup" type="button" title="把当前选中的多个图元成组（Shift+单击加选）">成组</button>
+      <button id="anUngroup" type="button" title="解组：成员各自独立（组的结构不保留）">解组</button>
+    </div>
+    <!-- 底部只留「删除」「清空」（R2-D11）。撤销/重做在标题栏那一组里、
+         「完成」也在标题栏右上 —— 同一件事在一屏里出现两次，用户会以为它们是两件事。 -->
+    <div class="cprow acts">
+      <button id="anDel" type="button" title="删除选中的图元（Delete）">删除</button>
+      <button id="anClear" type="button" title="清空全部标注">清空</button>
+    </div>
+  </aside>
+
+  <!-- 调色面板（F7）。11 个滑杆按「7 个 P0 + 4 个 P1」分两层：
+       P0 是方案里点名的七个，P1 的曝光/黑白场/自然饱和放在分隔线下面。
+       直方图放在滑杆上面而不是下面 —— 调色时眼睛在「图」和「三条曲线」之间来回，
+       放在面板底部就要每次滚下去看。 -->
+  <aside id="tn" hidden aria-label="调色">
+    <div class="cph">
+      <div class="cpht"><span class="cpt">调色</span><span class="cpsub">当前 <b id="tnState">未调色</b></span></div>
+      <span class="undorr" role="group" aria-label="撤销与重做"><button class="undob" type="button" data-und="undo" title="撤销（Ctrl+Z）" aria-label="撤销">↶</button><button class="undom" type="button" data-und="more" title="撤销选项" aria-label="撤销选项">▾</button><button class="undob" type="button" data-und="redo" title="重做（Ctrl+Y）" aria-label="重做">↷</button></span>
+    <button class="cpdone" type="button" data-done="tnDone" title="收起面板，参数留着">收起</button>
+    <button class="pxclose" type="button" data-x="tn" title="关闭（Esc）" aria-label="关闭">×</button></div>
+    <!-- 三个页签（P1-26 A1）：滑块 11 条 + 色阶 5 条 + 曲线画布全铺开要 ~950px，
+         在 1280×720 下会把曲线挤到视野外（门禁第一次跑就是点在了窗口外面）。
+         页签让面板高度恒定，也把「找曲线」变成一次点击。 -->
+    <div id="tnTabs" class="rq" role="tablist" aria-label="调色分区">
+      <button type="button" role="tab" data-tab="basic" class="on" aria-selected="true" title="亮度/对比/饱和/色温等 11 个滑杆">基本</button>
+      <button type="button" role="tab" data-tab="levels" aria-selected="false" title="输入黑/白场、gamma、输出范围">色阶</button>
+      <button type="button" role="tab" data-tab="curve" aria-selected="false" title="RGB 与单通道曲线：拖点、双击加点/删点、右键复位">曲线</button>
+      <button type="button" role="tab" data-tab="detail" aria-selected="false" title="清晰度与锐化：看邻域、折不进 lut，松手才重算">细节</button>
+    </div>
+    <div id="tnPresets" class="rq" role="group" aria-label="预设"></div>
+    <!-- 我的预设（P1-26 A4）。为什么与上面九宫格**分行**而不是接在后面：
+         接在后面的话用户会以为「存为预设」是替换内置那一格 —— 内置九条是不落盘的常量
+         （升级后跟着新版走），用户存的这些才在设置里。两件事必须看得出区别。
+         一排最多 24 条（tone.ts 的 MY_PRESET_MAX），用 max-height 收成两行可滚：
+         全排开要占掉半屏，而下面那个直方图比第 15 个预设有用得多。 -->
+    <div id="tnMy">
+      <div class="tnsep">
+        <span>我的 <b id="tnMyCount">0</b></span>
+        <span class="tnminibtns">
+          <button type="button" id="tnPreSave" title="把当前所有参数（含色阶与曲线）存成预设">存为预设</button>
+          <button type="button" id="tnLut" title="导出 33³ 的 .cube 3D LUT —— 与画面逐格一致，可给 Resolve / OBS / ffmpeg 用">导出 LUT</button>
+        </span>
+      </div>
+      <div id="tnMyPresets" class="rq" role="group" aria-label="我的预设"></div>
+      <!-- 起名行：默认藏起来（面板高度恒定），点「存为预设」才出现。
+           用行内输入框而不是 window.prompt —— Electron 里 prompt 是被禁的（返回 null），
+           真用 prompt 会出现「点了没反应」。 -->
+      <div class="cprow" id="tnPreRow" hidden>
+        <input id="tnPreName" type="text" maxlength="16" placeholder="预设名（回车保存）" aria-label="预设名">
+        <button type="button" id="tnPreAdd">保存</button>
+        <button type="button" id="tnPreCancel" title="取消（Esc）">×</button>
+      </div>
+    </div>
+    <div id="tnHistWrap">
+      <canvas id="tnHistCv" aria-label="直方图（调色后）"></canvas>
+      <span id="tnClip">—</span>
+    </div>
+    <div id="tnPaneBasic" class="tnpane" role="tabpanel" aria-label="基本">
+    <div class="cprow">
+      <span class="cplb">亮度</span>
+      <input id="tnBright" type="range" min="-100" max="100" step="1" value="0" aria-label="亮度">
+      <b id="tnBrightVal">0</b>
+    </div>
+    <div class="cprow">
+      <span class="cplb">对比</span>
+      <input id="tnContrast" type="range" min="-100" max="100" step="1" value="0" aria-label="对比度">
+      <b id="tnContrastVal">0</b>
+    </div>
+    <div class="cprow">
+      <span class="cplb">饱和</span>
+      <input id="tnSat" type="range" min="-100" max="100" step="1" value="0" aria-label="饱和度">
+      <b id="tnSatVal">0</b>
+    </div>
+    <div class="cprow">
+      <span class="cplb">色温</span>
+      <input id="tnTemp" type="range" min="-100" max="100" step="1" value="0" aria-label="色温（正数偏暖）">
+      <b id="tnTempVal">0</b>
+    </div>
+    <div class="cprow">
+      <span class="cplb">色调</span>
+      <input id="tnTint" type="range" min="-100" max="100" step="1" value="0" aria-label="色调（正数偏洋红）">
+      <b id="tnTintVal">0</b>
+    </div>
+    <!-- 白平衡吸管（P1-26）：色温/色调两个滑杆是「凭眼睛猜」的典型 —— 用户看着
+         一面应该是白的墙，把滑杆推到「看着像白」为止，推出来的数其实取决于
+         屏幕亮度与环境光。点一下那面墙，让它自己算。
+         放在色温/色调**下面**而不是面板底部：它改的就是上面那两格，中间隔开
+         用户会以为它改的是别的东西。 -->
+    <div id="tnWb" class="rq" role="group" aria-label="白平衡">
+      <button id="tnPick" type="button" aria-pressed="false" title="点画面上一处应该是白或灰的地方，自动算出让该点中性的色温与色调（Esc 取消）">吸管取白</button>
+    </div>
+    <div class="cprow">
+      <span class="cplb">高光</span>
+      <input id="tnHigh" type="range" min="-100" max="100" step="1" value="0" aria-label="高光">
+      <b id="tnHighVal">0</b>
+    </div>
+    <div class="cprow">
+      <span class="cplb">阴影</span>
+      <input id="tnShadow" type="range" min="-100" max="100" step="1" value="0" aria-label="阴影">
+      <b id="tnShadowVal">0</b>
+    </div>
+    <div class="tnsep">更多</div>
+    <div class="cprow">
+      <span class="cplb">曝光</span>
+      <input id="tnExpo" type="range" min="-3" max="3" step="0.05" value="0" aria-label="曝光（EV）">
+      <b id="tnExpoVal">0.00EV</b>
+    </div>
+    <div class="cprow">
+      <span class="cplb">黑场</span>
+      <input id="tnBlack" type="range" min="0" max="100" step="1" value="0" aria-label="黑场">
+      <b id="tnBlackVal">0</b>
+    </div>
+    <div class="cprow">
+      <span class="cplb">白场</span>
+      <input id="tnWhite" type="range" min="0" max="100" step="1" value="0" aria-label="白场">
+      <b id="tnWhiteVal">0</b>
+    </div>
+    <div class="cprow">
+      <span class="cplb">自然</span>
+      <input id="tnVib" type="range" min="-100" max="100" step="1" value="0" aria-label="自然饱和度">
+      <b id="tnVibVal">0</b>
+    </div>
+    </div>
+    <!-- 色阶 + 曲线（P1-26 A1）。两者都折进同一张 lut，所以预览与导出仍然
+         是同一份代码算出来的表（见 shared/tone.toneTables）。
+         色阶 5 个滑杆：黑场/白场是「输入端点」，中间是 gamma，输出黑/白是范围压缩。
+         默认值不写 0 而是 0/255/1/0/255 —— 所以「没调过」不能靠「都是 0」判。 -->
+    <div id="tnPaneLevels" class="tnpane" role="tabpanel" aria-label="色阶" hidden>
+    <div class="tnsep"><span>输入 / 输出范围</span></div>
+    <div class="cprow">
+      <span class="cplb">入黑</span>
+      <input id="lvInB" type="range" min="0" max="254" step="1" value="0" aria-label="色阶：输入黑场">
+      <b id="lvInBVal">0</b>
+    </div>
+    <div class="cprow">
+      <span class="cplb">入白</span>
+      <input id="lvInW" type="range" min="1" max="255" step="1" value="255" aria-label="色阶：输入白场">
+      <b id="lvInWVal">255</b>
+    </div>
+    <div class="cprow">
+      <span class="cplb">中间</span>
+      <input id="lvGamma" type="range" min="0.1" max="4" step="0.01" value="1" aria-label="色阶：中间调 gamma">
+      <b id="lvGammaVal">1.00</b>
+    </div>
+    <div class="cprow">
+      <span class="cplb">出黑</span>
+      <input id="lvOutB" type="range" min="0" max="255" step="1" value="0" aria-label="色阶：输出黑场">
+      <b id="lvOutBVal">0</b>
+    </div>
+    <div class="cprow">
+      <span class="cplb">出白</span>
+      <input id="lvOutW" type="range" min="0" max="255" step="1" value="255" aria-label="色阶：输出白场">
+      <b id="lvOutWVal">255</b>
+    </div>
+    <div class="cprow acts">
+      <button id="tnLvReset" type="button" title="色阶五个滑杆归位（曲线不动）">色阶复位</button>
+    </div>
+    </div>
+    <div id="tnPaneCurve" class="tnpane" role="tabpanel" aria-label="曲线" hidden>
+    <div class="tnsep">曲线
+      <span id="tnCvCh" class="rq" role="group" aria-label="曲线通道">
+        <button type="button" data-ch="rgb" class="on" title="复合通道：三通道一起动">RGB</button>
+        <button type="button" data-ch="r" title="只动红通道">R</button>
+        <button type="button" data-ch="g" title="只动绿通道">G</button>
+        <button type="button" data-ch="b" title="只动蓝通道">B</button>
+      </span>
+    </div>
+    <!-- 曲线画布：拖点改形、双击加点/删点、右键复位本通道。
+         高度 132：面板在 1280×720 下也要放得下（面板本身可滚，但曲线滚出视野
+         就等于没做）。 -->
+    <div id="tnCvWrap">
+      <canvas id="tnCv" width="224" height="132"
+              aria-label="曲线：拖动控制点调整，双击加点或删点，右键复位本通道"></canvas>
+      <span id="tnCvInfo">—</span>
+    </div>
+    <div class="cprow acts">
+      <button id="tnCvReset" type="button" title="当前通道的曲线复位成对角线">曲线复位</button>
+    </div>
+    </div>
+    <!-- 细节层（P1-26 第三轮）。为什么与调色同面板不同页签：
+         它改的是「图本身的锐度」，而调色改的是明暗与色彩 —— 用户心智里是两件事，
+         但它们都排在导出链的同一段（几何之后），拆成两个互斥的工具面板会让
+         「扫完再锐化再调色」每次都要退出一个进另一个。
+         为什么只有两条滑杆、而且松手才生效：卷积是 O(n·r)，2.5MP 预览一次
+         100–175ms（24MP 导出 0.8–1.5s），拖着不跟手比「松手后变锐」更难受。 -->
+    <div id="tnPaneDetail" class="tnpane" role="tabpanel" aria-label="细节" hidden>
+    <div class="tnsep">清晰度 / 锐化</div>
+    <div class="cprow">
+      <span class="cplb">清晰</span>
+      <input id="cvClarity" type="range" min="0" max="100" step="1" value="0" aria-label="清晰度：大半径（13 像素）局部对比">
+      <b id="cvClarityVal">0</b>
+    </div>
+    <div class="cprow">
+      <span class="cplb">锐化</span>
+      <input id="cvSharpen" type="range" min="0" max="100" step="1" value="0" aria-label="锐化：小半径（3 像素）边缘强调">
+      <b id="cvSharpenVal">0</b>
+    </div>
+    <!-- 耗时是必须显示的：一次 175ms 的停顿，不写出来就是「卡了一下不知道为什么」 -->
+    <div class="cprow"><span class="cplb">耗时</span><span id="cvMs">—</span></div>
+    <div class="cprow acts">
+      <button id="cvReset" type="button" title="清晰度与锐化归零（这一层的撤销并进面板底部的「撤销」）">归零</button>
+    </div>
+    <div id="cvHint" class="cpn">松手才重算（拖动中只更新数字）。这一层看邻域，折不进 LUT —— 预览与导出调的是同一个核，差别只有采样密度。</div>
+    </div>
+    <div id="tnHint" class="cpn">按住\看原图</div>
+    <!-- R2-E1（2026-12-05）：底栏只留「重置」。另外三颗各有更近的入口：
+         撤销/重做在标题栏（`.undorr`）、完成在标题栏（`.cpdone data-done="tnDone"`）、
+         取消就是右上角的 ×（`cancelTool('tn')` 会去点 `#tnCancel`）。
+         四颗并排会让人以为这是四件平行的事，而实际上「完成」和「取消」是同一件事的两个方向。
+         **`#tnUndo/#tnCancel/#tnDone` 仍留在 DOM 里但 hidden**：`.cpdone` 与 `cancelTool`
+         都是「按 id 点按钮」而不是复制行为，删掉 id 等于把标题栏的完成与 × 一起废掉。 -->
+    <div class="cprow acts">
+      <button id="tnReset" type="button" title="所有参数归零">重置</button>
+      <button id="tnUndo" type="button" hidden title="撤销参数改动（Ctrl+Z），最多 20 步">撤销</button>
+      <button id="tnCancel" type="button" hidden title="退回到打开面板时的状态">取消</button>
+      <button id="tnDone" type="button" hidden class="primary" title="收起面板，参数留着；保存/导出时才合成">完成</button>
+    </div>
+  </aside>
+
+  <!-- 扫描面板（F8）。和裁剪/旋转/拉平/透视/标注/调色同位置同宽度（六个工具互斥）。
+       三块自上而下：增强（预设 + 三个滑杆 + 统计）、文字（识别 + 结果框）、导出。
+       识别结果用真 textarea：能选中、能复制、能改 —— 旧壳也是 textarea，这一点没错。 -->
+  <aside id="sc" hidden aria-label="扫描件">
+    <div class="cph">
+      <div class="cpht"><span class="cpt">扫描件</span><span class="cpsub">结果 <b id="scState">未生成</b></span></div>
+      <span class="undorr" role="group" aria-label="撤销与重做"><button class="undob" type="button" data-und="undo" title="撤销（Ctrl+Z）" aria-label="撤销">↶</button><button class="undom" type="button" data-und="more" title="撤销选项" aria-label="撤销选项">▾</button><button class="undob" type="button" data-und="redo" title="重做（Ctrl+Y）" aria-label="重做">↷</button></span>
+    <button class="cpdone" type="button" data-done="scDone" title="收起面板，参数留着">收起</button>
+    <button class="pxclose" type="button" data-x="sc" title="关闭（Esc）" aria-label="关闭">×</button></div>
+    <div id="scPresets" class="rq" role="group" aria-label="增强预设"></div>
+    <div id="scMode" class="rq" role="group" aria-label="输出模式">
+      <button id="scModeBw" type="button" data-mode="bw" title="二值：只剩黑白两色，字最清楚、体积最小">黑白</button>
+      <button id="scModeGray" type="button" data-mode="gray" title="灰度：保留笔画深浅，适合有照片的书页">灰度</button>
+      <button id="scModeColor" type="button" data-mode="color" title="彩色：只去底色，颜色都留着（白板上的彩色笔迹）">彩色</button>
+    </div>
+    <div class="cprow">
+      <span class="cplb">去底色</span>
+      <input id="scWhite" type="range" min="0" max="100" step="1" value="55" aria-label="去底色强度">
+      <b id="scWhiteVal">55</b>
+    </div>
+    <div class="cprow">
+      <span class="cplb">对比</span>
+      <input id="scContrast" type="range" min="-100" max="100" step="1" value="45" aria-label="对比度">
+      <b id="scContrastVal">45</b>
+    </div>
+    <div class="cprow">
+      <span class="cplb" title="在自动算出的阈值上微调">微调</span>
+      <input id="scThr" type="range" min="-40" max="40" step="1" value="0" aria-label="二值阈值微调（在自动阈值上加减）">
+      <b id="scThrVal">0</b>
+    </div>
+    <div class="cprow"><span class="cplb">纸张</span><span id="scStat">预览算完才有数</span></div>
+    <div id="scHint" class="cpn" hidden></div>
+
+    <div class="scsep">文字识别</div>
+    <div class="cprow">
+      <span class="cplb">语言</span>
+      <select id="scLang" aria-label="识别语言">
+        <option value="auto">自动</option>
+        <option value="zh-Hans-CN">简体中文</option>
+        <option value="en-US">English</option>
+      </select>
+      <button id="scOcr" type="button" title="识别当前画面上（含扫描与调色）的文字">识别</button>
+    </div>
+    <textarea id="scText" spellcheck="false" aria-label="识别结果，可直接编辑" placeholder="识别结果会出现在这里，可以直接改、复制、存成 txt。"></textarea>
+    <!-- 本地离线识别组件。模型与 ORT wasm 按需下载（约 35MB），
+         下载前不让点「识别」—— 一个永远失败的按钮比没有按钮更伤。 -->
+    <div class="cprow"><button id="scOcrDl" type="button" hidden title="下载本地离线识别组件（PaddleOCR PP-OCRv5，约 35MB）">下载离线识别组件（约 35MB）</button></div>
+    <!-- F3：把「不支持什么」写在功能旁边，而不是等用户拿手写稿试一次再失望。
+         为什么是静态一句话、不是自动检测：Windows.Media.Ocr 不返回任何置信度，
+         没有量能区分「猜的」和「认的」—— 造一个启发式阈值只会误伤短标题（见 docs 依据）。 -->
+    <div id="scOcrTell" class="sctell" hidden></div>
+
+    <!-- 缺语言包时的「怎么办」（J3）。为什么写死路径 + 给按钮：
+         原来只说「到设置里添加光学字符识别」，用户要自己翻四层菜单，而且不知道
+         要装的是**某个语言下的可选功能**（不是装个语言就有）。路径写全 + 一键打开，
+         这条提示才有用；只写「请到设置里添加」等于没说。 -->
+    <div id="scOcrHelp" class="sctell" hidden>
+      <span id="scOcrHelpTxt"></span>
+      <button id="scOcrSet" type="button" title="打开 Windows 的「语言和区域」设置">打开语言设置</button>
+    </div>
+    <div class="scr">
+      <button id="scCopy" type="button" title="把识别结果复制到剪贴板">复制</button>
+      <button id="scTxt" type="button" title="把识别结果存成 txt（带 BOM，记事本不乱码）">存 txt</button>
+    </div>
+    <div class="cprow"><button id="scToAnno" type="button" disabled title="把每一行文字按原位置放成可编辑的文字标注">放回图上</button></div>
+
+    <!-- 第 6 条：扫描面板「重置」上方原来的分区标题「导出」去掉；
+         「导出 PDF」按钮保留。 -->
+    <!-- R2-E3：底栏只留「重置」「导出 PDF」一排。
+         「保存图片」并进顶栏的「保存 / 导出」——扫描参数本来就会随 op 链一起合成，
+         这里再放一颗只是同一件事的第二个入口。「完成」在标题栏（`.cpdone data-done="scDone"`）、
+         「取消」就是右上角的 ×（`cancelTool('sc')` 会去点 `#scCancel`）。
+         两个 id 仍旧留在 DOM 里但 hidden：它们都是**按 id 点按钮**的统一路径。 -->
+    <div class="cprow acts">
+      <button id="scReset" type="button" title="参数回到「文档」预设">重置</button>
+      <button id="scPdf" type="button" class="primary" title="一页 A4（横竖跟着图片走），页边距 28pt">导出 PDF</button>
+      <button id="scCancel" type="button" hidden title="去掉这次扫描，图回到没扫描的状态">取消</button>
+      <button id="scDone" type="button" hidden class="primary" title="收起面板，参数留着；保存/导出时才写成像素">完成</button>
+    </div>
+  </aside>
+
+  <!-- 抠图面板（F9）。与扫描同位置同宽度（七个工具互斥）。
+       蒙版是用户画的，所以这块面板的重点是「笔」与「背景」，参数只有三个。 -->
+  <aside id="mt" hidden aria-label="抠图">
+    <div class="cph">
+      <div class="cpht"><span class="cpt">抠图</span><span class="cpsub">保留 <b id="mtCover">100%</b></span></div>
+      <span class="undorr" role="group" aria-label="撤销与重做"><button class="undob" type="button" data-und="undo" title="撤销（Ctrl+Z）" aria-label="撤销">↶</button><button class="undom" type="button" data-und="more" title="撤销选项" aria-label="撤销选项">▾</button><button class="undob" type="button" data-und="redo" title="重做（Ctrl+Y）" aria-label="重做">↷</button></span>
+    <button class="cpdone" type="button" data-done="mtDone" title="收起面板，蒙版留着">收起</button>
+    <button class="pxclose" type="button" data-x="mt" title="关闭（Esc）" aria-label="关闭">×</button></div>
+    <!-- AI 抠图（P1-30②）。规矩：组件没验过**不显示 AI 按钮**，只显示「下载组件」——
+         一个永远报错的按钮比没有按钮更伤；而下载按钮说的是它真做的事，不会骗人。 -->
+    <!-- AI 一键抠图（2026-12-04 改）：**主按钮常驻**，没装组件时是禁用态 + 一句「需下载」。
+         旧做法是「没装就不显示 AI 按钮、只显示下载按钮」—— 用户根本不知道这软件有一键抠图，
+         而那个下载按钮还被挤成三行，比工具本身还显眼。 -->
+    <div class="cprow" id="mtAiRow">
+      <button id="mtAi" type="button" class="primary" disabled title="用 BiRefNet-lite 模型估计前景（约 4–9 秒，取决于线程），算完还能用笔改">AI 一键抠图</button>
+      <button id="mtAiDl" type="button" title="从公共 CDN 下载运行库与模型（四个文件，113,411,918 B），只下一次，卸载不删">下载组件</button>
+      <button id="mtAiOpen" type="button" hidden title="组件放在 %APPDATA%\阅图\models；下载不通时可以手动放进去">目录</button>
+    </div>
+    <div id="mtAiMsg" class="cpn" hidden></div>
+    <!-- R2 抠图 3/4：两组按钮。上面一行是**选区工具**（只决定「哪一块」），
+         下面一行是**动作**（决定「这块怎么处理」）。两组可以同时各亮一个 ——
+         先圈好再换动作是常见顺序。再点一次已亮的选区按钮 = 回到自由涂抹。
+         选区工具都在第一排：它们决定形状，是这一屏最先要做的决定。 -->
+    <div id="mtSel" class="rq" role="group" aria-label="选区工具">
+      <button id="mtWand" type="button" data-sel="wand" title="魔棒：点一下选中同色的一片（点背景最快），再由下面的动作决定抠掉还是保留；再点一次回到自由涂抹">魔棒</button>
+      <button id="mtLasso" type="button" data-sel="lasso" title="套索：单击加点绕一圈，点回起点或按 Enter 闭合，再由动作决定抠掉还是保留">套索</button>
+    </div>
+    <div id="mtTools" class="rq" role="group" aria-label="动作">
+      <button id="mtBrush" type="button" data-tool="brush" title="涂抹：把画过/选中的地方保留（按 Alt 临时改成擦除）">涂抹</button>
+      <button id="mtErase" type="button" data-tool="erase" title="擦除：把画过/选中的地方去掉（默认动作；按 Alt 临时改成涂抹）">擦除</button>
+    </div>
+    <div class="cprow">
+      <span class="cplb">笔刷</span>
+      <input id="mtSize" type="range" min="4" max="240" step="2" value="48" aria-label="笔刷大小">
+      <b id="mtSizeVal">48</b>
+    </div>
+    <div class="cprow" id="mtTolRow" hidden>
+      <span class="cplb">容差</span>
+      <input id="mtTol" type="range" min="0" max="120" step="1" value="28" aria-label="魔棒容差">
+      <b id="mtTolVal">28</b>
+    </div>
+    <div class="cprow">
+      <span class="cplb">羽化</span>
+      <input id="mtFeather" type="range" min="0" max="40" step="1" value="2" aria-label="羽化半径（输出像素）">
+      <b id="mtFeatherVal">2</b>
+    </div>
+    <div class="cpsep">背景</div>
+    <div id="mtBgs" class="rq" role="group" aria-label="背景">
+      <button id="mtBgNone" type="button" data-bg="transparent" title="透明：导出 PNG 才有意义，JPG 会铺成保存时选的底色">透明</button>
+      <button id="mtBgWhite" type="button" data-bg="white" title="白底：证件照、商品图">白</button>
+      <button id="mtBgBlack" type="button" data-bg="black" title="黑底：发光物体、屏幕">黑</button>
+      <button id="mtBgColor" type="button" data-bg="color" title="自选颜色">取色</button>
+    </div>
+    <div class="cprow" id="mtColorRow" hidden>
+      <span class="cplb">颜色</span>
+      <input id="mtColor" type="color" value="#3a7afe" aria-label="背景颜色">
+    </div>
+    <div id="mtHint" class="cpn"></div>
+    <div class="cprow acts" id="mtHistRow" hidden>
+      <span class="cpn" id="mtHistN"></span>
+    </div>
+    <div class="cprow acts">
+      <button id="mtInvert" type="button" title="把保留与去掉互换（点背景之后用）">反选</button>
+      <button id="mtReset" type="button" title="蒙版重置成「全保留」">重置</button>
+      <button id="mtCancel" type="button" title="丢弃这次抠图">取消</button>
+      <button id="mtDone" type="button" class="primary" title="确认这张蒙版（面板留着继续搓）；保存/导出时才写成像素">应用</button>
+    </div>
+  </aside>
+
+<!-- 导出弹层的遮罩（P0-08，2026-12-07）。
+     以前用 #ex 自己的 box-shadow 100vmax 假装遮罩：视觉上有暗角，但 box-shadow
+     不接收 pointer 事件 —— 点弹层外面那一下会直接落到画布/胶片条上，正在拖的
+     裁剪框被拖走，用户却以为「我点的是遮罩」。所以必须有一个真元素挡在中间。
+     它不进 DOM 顺序里的面板集合（不是 aside），--dock 那条 :has(aside) 不会误判。 -->
+<div id="exMask" hidden></div>
+<!-- 导出进行中 / 导出成功。
+     点「导出」后导出面板不该还留在屏幕上：写 10 张 24MP 要几秒，面板不动会让人以为卡死了。
+     确认导出后立刻收起导出面板、换成这一块；写盘过程中只更新这里的字，成功后再换成成功态。 -->
+<div id="exRun" hidden aria-live="polite">
+  <div class="exrun-box">
+    <div class="exrun-hd">
+      <span class="exrun-spin" id="exRunSpin" aria-hidden="true"></span>
+      <span class="exrun-title" id="exRunTitle">导出中…</span>
+      <span class="exrun-num" id="exRunNum"></span>
+    </div>
+    <div class="exrun-text allow-select" id="exRunText">正在准备…</div>
+    <div class="exrun-bar" id="exRunBar" hidden><i id="exRunFill"></i></div>
+    <div class="exrun-acts" id="exRunActs" hidden>
+      <button type="button" id="exRunOpen" title="在资源管理器里打开导出文件夹">打开文件夹</button>
+      <button type="button" class="primary" id="exRunOk">确认</button>
+    </div>
+  </div>
+</div>
+<aside id="ex" hidden aria-label="导出">
+    <!-- 顶部只留「导出 / 共 x 张 / 关闭」。左「导出」、右「共 x 张」是用户定稿。 -->
+    <div class="cph ex-top">
+      <span class="cpt">导出</span>
+      <span class="cpd" id="exCount">共 1 张</span>
+      <button class="pxclose" type="button" id="exClose" data-x="ex" title="关闭（Esc）" aria-label="关闭">×</button>
+    </div>
+    <div class="ex-hr"></div>
+
+    <!-- 图片预览带：多张时滚轮/热区切换，缩略图勾选做部分选择（另选/微调的对象） -->
+    <div class="ex-view">
+      <div class="ex-big" id="exBig">
+        <canvas id="exBigCv" aria-label="导出预览"></canvas>
+        <button class="ex-hot ex-hot-l" type="button" id="exBigPrev" title="上一张">‹</button>
+        <button class="ex-hot ex-hot-r" type="button" id="exBigNext" title="下一张">›</button>
+        <div class="ex-prevmeta">
+          <span id="exPrevIdx"></span>
+          <span id="exPrevName"></span>
+        </div>
+      </div>
+      <div class="ex-strip" id="exStrip" aria-label="这一批的图片"></div>
+      <div class="ex-selrow">
+        <span class="ex-pick" id="exPick" title="指示灯：亮了表示已有勾选">另选</span>
+        <span class="ex-selinfo dim" id="exSelInfo">未选择</span>
+        <button class="ex-reselect" type="button" id="exClear" title="重选：清除勾选，不改导出对象">重选</button>
+      </div>
+    </div>
+
+    <div class="cprow">
+      <span class="cplb">输出到</span>
+      <input id="exDest" type="text" readonly placeholder="还没有选文件夹" aria-label="输出文件夹">
+      <button id="exDestPick" type="button" title="选一个文件夹，这次导出的图都写到里面">选择…</button>
+    </div>
+    <div class="cprow" id="exNameRow">
+      <span class="cplb">文件名</span>
+      <span id="exNames" class="cpx">—</span>
+      <button id="exRename" type="button" title="改这次导出的文件名（不动源文件）">改名…</button>
+    </div>
+    <!-- 只有这一批全部是 PDF 且多于一张时出现。这里是导出后的 PDF 名称，和上面的逐张文件名分开。 -->
+    <div class="cprow ex-pdfrow" id="exPdfOrderRow" hidden>
+      <span class="cplb ex-pdforder-label">PDF 页序</span>
+      <select id="exPdfOrder" aria-label="PDF 页序">
+        <option value="workbench">工作台顺序</option>
+        <option value="name">文件名顺序</option>
+        <option value="each">每张</option>
+      </select>
+      <span class="cplb ex-pdfname-label">名称</span>
+      <span class="ex-pdfname-wrap">
+        <input id="exPdfName" type="text" spellcheck="false" autocomplete="off" aria-label="导出 PDF 的文件名">
+        <span class="ex-pdfext">.pdf</span>
+      </span>
+    </div>
+
+    <!-- 高级设置固定在最左边，只作标题；右边「通用 / 微调」才是入口。
+         通用 = 未被微调图片的兜底；微调 = 当前选中的图片（单张时就是这张）。
+         两个入口进同一个浮窗，浮窗里不再有范围切换。 -->
+    <div class="ex-advrow">
+      <span class="ex-advlabel">高级设置</span>
+      <div class="ex-entries">
+        <button id="exGeneralBtn" type="button" title="编辑未被微调图片的通用设置">通用</button>
+        <button id="exTuneBtn" type="button" title="编辑选中图片的微调设置">微调</button>
+      </div>
+    </div>
+
+    <div class="cpn ex-footread" id="exRead">—</div>
+    <div class="cprow acts">
+      <button id="exSave" type="button" class="primary" title="单张：按上面选的目录与文件名写出；多张：同名自动加序号">导出</button>
+    </div>
+</aside>
+
+<!-- 高级浮窗：独立于 #ex 的层（z 61 > 面板 60 > 遮罩 59），所以开着也能点面板里的东西。
+     关导出面板时一起关；拖动夹在窗口内，标题栏永远够得着。 -->
+<div id="exAdvPop" hidden role="dialog" aria-labelledby="exAdvTitle" aria-label="高级导出设置">
+  <div class="ex-pop-head" id="exAdvHead">
+    <span id="exAdvTitle">高级设置 · 通用</span>
+    <span class="ex-pop-hint" id="exTunable"></span>
+    <button class="pxclose" type="button" id="exAdvClose" title="关闭并放弃未保存的改动" aria-label="关闭并放弃未保存的改动">×</button>
+  </div>
+  <div class="ex-pop-body">
+    <!-- 三档：普通 / 压缩 / 增强。切档不是换皮：只有本档有意义的项才显示，
+         隐藏项在 export.ts 里同步清零，不允许带着旧值进导出请求。 -->
+    <div class="cpsep">导出方式</div>
+    <div class="ex-modes" id="exModes" role="tablist" aria-label="导出方式">
+      <button type="button" data-mode="normal" role="tab" class="on" aria-selected="true">普通</button>
+      <button type="button" data-mode="compress" role="tab" aria-selected="false">压缩</button>
+      <button type="button" data-mode="enhance" role="tab" aria-selected="false">增强</button>
+    </div>
+    <div class="cpn" id="exModeNote" hidden></div>
+
+    <div class="cprow">
+      <span class="cplb">格式</span>
+      <select id="exFmt" aria-label="导出格式"></select>
+    </div>
+
+    <div class="cprow">
+      <span class="cplb">尺寸</span>
+      <select id="exSize" aria-label="输出尺寸"></select>
+      <input id="exEdgeW" class="num2" type="number" min="1" max="30000" step="1" placeholder="宽" aria-label="输出宽（像素）">
+      <button id="exAspectLock" class="ex-lock on" type="button" aria-label="锁定宽高比例" aria-pressed="true" title="宽高比例已锁定：改一边，另一边按比例自动计算；点击解锁">
+        <svg viewBox="0 0 20 20" aria-hidden="true">
+          <rect class="lk-body" x="3.8" y="8.2" width="12.4" height="8.2" rx="2.1"></rect>
+          <path class="lk-shackle" d="M6.2 8.2V5.8a3.8 3.8 0 0 1 7.6 0V8.2"></path>
+        </svg>
+      </button>
+      <input id="exEdgeH" class="num2" type="number" min="1" max="30000" step="1" placeholder="高" aria-label="输出高（像素）">
+      <span class="cpdim">px</span>
+    </div>
+    <div class="cpn" id="exMm" hidden></div>
+    <label class="cpchk" id="exUpRow" hidden title="源图不足目标尺寸时用 lanczos3 撑到目标；插值不产生细节">
+      <input id="exUp" type="checkbox"><span>允许插值放大到目标尺寸</span>
+    </label>
+    <div class="cpn" id="exUpTip" hidden></div>
+
+    <div class="cprow" id="exQRow">
+      <span class="cplb">质量</span>
+      <input id="exQ" type="range" min="1" max="100" step="1" value="92" aria-label="质量">
+      <b id="exQv">92</b>
+    </div>
+    <div class="cprow" id="exKBRow">
+      <span class="cplb">不超过</span>
+      <input id="exKB" type="number" min="0" step="1" placeholder="留空 = 不限制" aria-label="体积上限">
+      <select id="exKBUnit" aria-label="体积单位">
+        <option value="kb">KB</option>
+        <option value="mb">MB</option>
+      </select>
+    </div>
+    <div class="cpn" id="exKBNote" hidden></div>
+
+    <div class="cprow" id="exAiRow">
+      <span class="cplb">画质</span>
+      <select id="exAi" aria-label="放大方式">
+        <option value="std">标准（Lanczos3）</option>
+        <option value="ai">AI 超分（Real-ESRGAN）</option>
+      </select>
+    </div>
+    <div class="cpn" id="exAiState"></div>
+
+    <label class="cpchk" id="exMetaRow" title="保留相机、镜头、拍摄时间与方向；关掉则整块剥离（ICC 色彩配置始终保留）">
+      <input id="exMeta" type="checkbox" checked><span>保留拍摄信息（EXIF）</span>
+    </label>
+    <div class="cpn" id="exMetaNote" hidden></div>
+
+    <div class="cpsep">文字水印</div>
+    <label class="cpchk" id="exWmRow" title="水印是导出层：不写进文档，也不成为标注对象；效果直接画在缩略图上">
+      <input id="exWmOn" type="checkbox"><span>添加文字水印</span>
+    </label>
+    <div id="exWmBox" hidden>
+      <div class="cprow">
+        <span class="cplb">文字</span>
+        <input id="exWmText" type="text" maxlength="120" placeholder="输入水印文字" aria-label="水印文字">
+      </div>
+      <div class="cprow">
+        <span class="cplb">字号</span>
+        <input id="exWmSize" type="range" min="1" max="30" step="1" value="6" aria-label="水印字号（短边百分比）">
+        <b id="exWmSizeV">6%</b>
+      </div>
+      <div class="cprow">
+        <span class="cplb">透明度</span>
+        <input id="exWmOpacity" type="range" min="0" max="100" step="1" value="55" aria-label="水印透明度">
+        <b id="exWmOpacityV">55%</b>
+      </div>
+      <div class="cprow">
+        <span class="cplb">颜色</span>
+        <input id="exWmColor" type="color" value="#ffffff" aria-label="水印颜色">
+        <span class="cplb">角度</span>
+        <input id="exWmAngle" type="range" min="-90" max="90" step="1" value="0" aria-label="水印角度">
+        <b id="exWmAngleV">0°</b>
+      </div>
+      <div class="cprow">
+        <span class="cplb">位置</span>
+        <select id="exWmMode" aria-label="水印位置模式">
+          <option value="custom">自定义</option>
+          <option value="tile">平铺</option>
+        </select>
+      </div>
+      <div class="cprow" id="exWmPosRow">
+        <span class="cplb">九宫格</span>
+        <select id="exWmPos" aria-label="水印位置">
+          <option value="nw">左上</option><option value="n">上中</option><option value="ne">右上</option>
+          <option value="w">左中</option><option value="c">居中</option><option value="e">右中</option>
+          <option value="sw">左下</option><option value="s">下中</option><option value="se">右下</option>
+        </select>
+      </div>
+      <div class="cprow" id="exWmMarginRow">
+        <span class="cplb">边距</span>
+        <input id="exWmMargin" type="range" min="0" max="20" step="1" value="4" aria-label="水印边距（短边百分比）">
+        <b id="exWmMarginV">4%</b>
+      </div>
+      <div class="cprow" id="exWmGapRow">
+        <span class="cplb">间距</span>
+        <input id="exWmGapX" type="range" min="0" max="40" step="1" value="14" aria-label="平铺横向间距（短边百分比）">
+        <b id="exWmGapXV">14%</b>
+      </div>
+      <div class="cprow" id="exWmGapYRow">
+        <span class="cplb">行距</span>
+        <input id="exWmGapY" type="range" min="0" max="40" step="1" value="14" aria-label="平铺纵向间距（短边百分比）">
+        <b id="exWmGapYV">14%</b>
+      </div>
+    </div>
+  </div>
+  <div class="ex-pop-foot">
+    <button class="primary" type="button" id="exAdvSave" title="保存当前这一套设置并退出高级设置">保存</button>
+  </div>
+</div>
+
+<div id="prefMask" hidden></div>
+<aside id="pref" hidden aria-label="设置">
+    <div class="cph">
+      <span class="cpt">设置</span>
+      <span class="cpd" id="pfStage">—</span>
+    <button class="pxclose" type="button" data-x="pref" title="关闭（Esc）" aria-label="关闭">×</button></div>
+    <!-- 设置分区（2026-12-05 用户要求）：标题 + 折叠符号，一块一块收起来。
+         为什么用 <details>：折叠、键盘、读屏语义浏览器已经做对了，
+         自己写一套 aria-expanded 只会多一份要维护的状态。 -->
+    <details class="pfsec" open>
+      <summary>外观主题</summary>
+      <div id="pfTheme" class="rq rq4" role="group" aria-label="外观主题">
+        <button type="button" data-theme="dark">深灰</button>
+        <button type="button" data-theme="midnight">午夜</button>
+        <button type="button" data-theme="warm">暖色</button>
+        <button type="button" data-theme="light">浅色</button>
+      </div>
+      <div class="cpn">只改配色，不改布局与尺寸。</div>
+    </details>
+    <details class="pfsec">
+      <summary>界面缩放</summary>
+      <!-- 界面缩放（P1-59）：整体缩放，不是只放大文字。
+           四档写死，与 shared/settings 的 ZOOM_STEPS 一一对应（判据会核对这两处不脱钩）。 -->
+      <div id="pfZoom" class="rq" role="group" aria-label="界面缩放">
+        <button type="button" data-zoom="1" title="默认大小">100%</button>
+        <button type="button" data-zoom="1.15" title="略大">115%</button>
+        <button type="button" data-zoom="1.3" title="较大">130%</button>
+        <button type="button" data-zoom="1.5" title="最大（低视力建议）">150%</button>
+      </div>
+      <div class="cpn">整体放大界面，布局一起放大（不会把字裁掉）。快捷键 Ctrl+= 放大 / Ctrl+- 缩小 / Ctrl+0 复位。</div>
+    </details>
+    <details class="pfsec">
+      <summary>预览</summary>
+      <div id="pfEdge" class="rq" role="group" aria-label="预览长边">
+        <button type="button" data-edge="1600" title="省内存：预览位图约 6.8MB">1600</button>
+        <button type="button" data-edge="2000" title="默认：S4 实测的最优档">2000</button>
+        <button type="button" data-edge="2560" title="更清楚：预览位图约 26MB">2560</button>
+      </div>
+      <div class="cpn">预览解码的长边上限。越大越清楚、越吃内存；改完立刻生效（下一张图起）。</div>
+      <label class="cpchk" title="关掉后浏览态滚轮改为切图；编辑态始终缩放">
+        <input id="pfWheel" type="checkbox"><span>滚轮缩放画布（关闭时浏览态切图）</span>
+      </label>
+    </details>
+    <details class="pfsec">
+      <summary>照片方向</summary>
+      <div id="pfOrient" class="rq" role="group" aria-label="EXIF 摆正">
+        <button type="button" data-orient="1" title="按相机记录的朝向转正（看图软件的默认）">跟随 EXIF</button>
+        <button type="button" data-orient="0" title="按文件里真实存的像素方向显示，导出也不转">按原始像素</button>
+      </div>
+      <div class="cpn">只影响带方向标记的照片（手机竖拍最常见）。选「按原始像素」时预览、导出、缩略图都不转；
+        切换会清掉缩略图缓存并重新载入当前图。</div>
+    </details>
+    <details class="pfsec" open>
+      <summary>缩略图缓存</summary>
+      <div class="cprow"><span class="cplb">占用</span><b id="pfCache">—</b></div>
+      <div class="cpn" id="pfCacheDir"></div>
+      <div class="cprow acts">
+        <button id="pfShow" type="button" title="在资源管理器中打开缓存目录">打开目录</button>
+        <button id="pfClear" type="button" title="只删缩略图，不动任何原图">清空缓存</button>
+      </div>
+    </details>
+    <details class="pfsec">
+      <summary>存储位置</summary>
+      <div class="cpn" id="pfDataDir">—</div>
+      <div class="cprow acts">
+        <button id="pfDataGo" type="button" title="选择设置与缩略图缓存放在哪个文件夹（默认在用户目录，可以改到 D 盘等）">更改位置…</button>
+        <button id="pfDataOpen" type="button" title="在资源管理器中打开数据目录">打开目录</button>
+      </div>
+      <div class="cpn">设置、缩略图缓存、AI 组件都放在这里。卸载时会把整个目录删掉。</div>
+      <div class="cpsep">便携模式</div>
+      <div class="cpn" id="pfPortable">—</div>
+      <div class="cprow acts">
+        <button id="pfPortableGo" type="button" title="把设置与缩略图缓存搬到程序旁边的 data 目录，之后整个文件夹可以拷走">转为便携模式…</button>
+      </div>
+      <div class="cpn">便携模式 = 程序旁边的 <code>data\</code> 里存设置与缓存，整个文件夹拷到别的机器/U 盘仍然带着你的设置。
+        转换只复制数据，原目录不动；失败会自动清掉半成品。</div>
+    </details>
+    <details class="pfsec" open>
+      <summary>鼠标</summary>
+      <div class="cpn"><b>左键拖</b> 平移画面；<b>空格 + 左键</b> 或 <b>中键</b> 也是平移（浏览/编辑通用）。</div>
+      <div class="cpn"><b>右键单击</b> 打开上下文菜单；<b>右键拖动</b> 平移，松手不出菜单。</div>
+      <div class="cpn"><b>滚轮</b> 以指针为中心缩放或切换图片（在「预览」里或顶栏「滚轮」按钮切换；编辑态始终缩放）；<b>Shift + 滚轮</b> 水平平移；<b>Ctrl + 滚轮</b> 做与当前滚轮相反的动作（滚轮缩放时翻页、滚轮切图时缩放）。</div>
+      <div class="cpn"><b>双击</b> 浏览时切换全屏；在裁剪/标注里优先交给工具，不会误触全屏。</div>
+      <div class="cpn"><b>Shift</b> 约束比例/加选，<b>Alt</b> 从中心缩放，<b>Ctrl</b> 精确/批量。拖动超过 4px 才算手势，轻点不误触。</div>
+    </details>
+    <details class="pfsec" open>
+      <summary>快捷键</summary>
+      <div class="cpn">点键帽，然后按新的键（Esc 取消）。工具内部的微调键（方向键 1px、Shift 10px）不在这里改。</div>
+      <div id="pfKeys" class="pfk"></div>
+      <div class="cprow acts">
+        <button id="pfReset" type="button" title="全部恢复成默认键位">恢复默认</button>
+      </div>
+    </details>
+    <details class="pfsec">
+      <summary>诊断</summary>
+      <label class="cpchk" id="pfDiagRow" title="在状态栏显示首帧耗时（读/解/屏三段），排查卡顿时用">
+        <input id="pfDiag" type="checkbox"><span>在状态栏显示性能指标</span>
+      </label>
+      <div class="cpn">关掉时状态栏只显示「文件夹 · 第几张 · 尺寸 · 体积」。排查首帧偏慢时打开它。</div>
+    </details>
+    <div class="cprow acts">
+      <button id="pfClose" type="button" class="primary">关闭</button>
+    </div>
+    <div class="cpn" id="pfNote">—</div>
+  </aside>
+  <script type="module" src="./main.js"></script>
+</body>
+</html>

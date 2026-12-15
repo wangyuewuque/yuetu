@@ -1,0 +1,116 @@
+# electron-builder —— 发布产物的唯一来源
+#
+# 为什么不再用 tools/build.js 的 @electron/packager 当发布产物：
+#   packager 只产出「一个能跑的目录」，没有安装器、没有文件关联、没有卸载、
+#   没有 blockmap。它能验证功能，但用户拿不到「装了就能用」的东西。
+#   build.js 保留，继续当「开发态快速出一份 程序\ 目录」的工具；
+#   对外发的包一律从这里出（npm run dist）。
+#
+# 三条硬约束（与 P1-42/P1-39 的依据一致）：
+#   1. 语言包只留 zh-CN/en-US —— Electron 自带 55 种 47MB，阅图只面向中英用户。
+#   2. 原生模块走 extraResources（asar 外），理由见 tools/eb-prepare.cjs 头注释。
+#   3. 签名用自签证书（CN=望月无缺），2026-12-02 起 —— 只防篡改，不防 SmartScreen
+#      首次警告。证书与口令不在仓库里，靠环境变量传：CSC_LINK / CSC_KEY_PASSWORD
+#      （见 tools/sign-build.ps1）。没有证书时构建仍能跑，日志会逐条打印
+#      "no code signing certificate configured, signing is skipped" —— 别把那种产物说成已签名。
+
+appId: com.yuetu.app
+productName: 阅图
+copyright: Copyright © 2026 wangyuewuque
+
+afterPack: tools/eb-after-pack.cjs
+
+electronDist: .eb/electron-dist
+
+compression: normal
+
+directories:
+  output: dist
+  buildResources: assets
+
+# 白名单而不是黑名单：黑名单漏一条就把 src/tools/docs 打进用户机器。
+# src/ 是 TypeScript 源码（build/ 才是产物），docs/ 是内部报告，都不该随包发出去。
+files:
+  - main.js
+  - preload-next.js
+  - package.json
+  - build/**
+  - assets/**
+  - vendor/**
+  - "!**/*.map"
+  - "!**/node_modules/**"
+  # debug.log 是 Electron 在程序目录里落的运行日志：在产物目录里跑过一次就会留下，
+  # 下一次打包会把它一起发出去（用户拿到一个不知所谓的日志文件）。白名单本不该放进它，
+  # 这条是双保险 —— afterPack 里还会再删一次，因为 zip 打的是**目录**不是 asar。
+  - "!**/debug.log"
+
+extraResources:
+  - from: .eb/nm/node_modules
+    to: node_modules
+  # worker_threads 不能从 asar 里加载脚本（P1 早期踩过），必须落成真实文件
+  - from: build/main/thumb-worker.cjs
+    to: thumb-worker.cjs
+
+asar:
+  smartUnpack: false
+
+# sharp 是预编译二进制，rebuild 一定会失败（本机没有 libvips 源码工具链）。
+# 不 rebuild 不是偷懒：这个包本来就不需要编译。
+npmRebuild: false
+buildDependenciesFromSource: false
+
+electronLanguages:
+  - zh-CN
+  - en-US
+
+win:
+  target:
+    - target: nsis
+      arch: [x64]
+    - target: zip
+      arch: [x64]
+  icon: assets/icon.ico
+  # 产物名用 ASCII：中文名在下载 URL、差分 URL、某些 CDN 上都要转义，
+  # 一次转义出错就是「更新下载 404」。产品名（窗口标题/开始菜单）仍是中文。
+  artifactName: YueTu-${version}-${arch}.${ext}
+  signAndEditExecutable: true
+  # 自签名证书的有效期到 2036，时间戳仍要打：没有时间戳的签名在证书过期后
+  # 会被 Windows 判为「已过期」，有时间戳则永远按签名时刻有效。
+  # 26.x 起签名细项挪到 signtoolOptions 下（放 win 根上会被 schema 拒绝）。
+  signtoolOptions:
+    signingHashAlgorithms:
+      - sha256
+    rfc3161TimeStampServer: http://timestamp.digicert.com
+
+nsis:
+  oneClick: false
+  perMachine: false
+  # 原生「选定安装位置」页关掉，改由 build/installer.nsh 里自绘一页
+  # 同时放「安装位置 + 数据存储位置」。关掉它才能避免出现两张只差一个输入框的页面。
+  allowToChangeInstallationDirectory: false
+  allowElevation: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: 阅图
+  installerIcon: assets/icon.ico
+  uninstallerIcon: assets/icon.ico
+  installerHeaderIcon: assets/icon.ico
+  deleteAppDataOnUninstall: false
+  # 安装进度条（2026-12-05 用户反馈「走到一半又从头开始走」）：
+  #   默认载荷是 7z —— NSIS 先把压缩包**写**到临时目录（进度 0→50%），
+  #   再由 Nsis7z::Extract 解到 $INSTDIR（进度又是 0→100%）。用户看到的就是「走一半重来」。
+  #
+  #   试过 useZip: true（zip 载荷 + nsisunz::Unzip 直解，理论上只有一段进度），
+  #   **实测装不上**：进度走到 ~50% 弹
+  #     "Failed to decompress files. Please try running the installer again.
+  #      Error opening output file(s)"
+  #   —— nsisunz 在写第一个输出文件时就失败，静默安装到纯英文空目录
+  #   （E:\pvtest，无残留、无占用）同样复现，因此与中文路径/覆盖安装无关，是载荷本身解不开。
+  #   结论：不能为了一段进度条换来「装不上」。保持 7z。
+  #   两段进度是 NSIS 7z 载荷的固有形态（File 释出载荷 + 插件解压各推一次），
+  #   想彻底消除得换安装器框架（MSI/Squirrel），不在本轮范围。
+  useZip: false
+  # 差分更新的数据面由 blockmap 提供（产物里会有 .blockmap）；
+  # 通道本身还没接（没有服务端），见 docs/p1-41-release-chain-2026-12-02.md
+  differentialPackage: false
+  include: build/installer.nsh
