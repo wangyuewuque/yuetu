@@ -107,6 +107,9 @@ const thumbPool = require('./build/main/thumb-pool.cjs');
 /* 目录监听（F2 ⑥）：外部增删改后让网格/胶片条自己刷新。
    防抖 300ms + readdir 差集，判据在 tools/watch-spec.js（5 条，真实临时目录）。 */
 const { createWatcher } = require('./build/main/watch.cjs');
+/* 自动更新（2026-12-16 用户第 5 条）：自己查 Releases、自己下、自己起安装包 */
+let UPD = null;
+try { UPD = require('./build/main/update.cjs'); } catch { UPD = null; }
 
 /*
  * 被别的窗口完全挡住 / 最小化时，Chromium 会暂停渲染并节流定时器。
@@ -1014,6 +1017,22 @@ function debounce(fn, ms) {
   };
 }
 
+/** 启动时静默查一次更新：只推事件给渲染层，不弹窗、不打断手上的活 */
+let updPrompted = '';
+async function autoCheckUpdate() {
+  if (!UPD || !win || win.isDestroyed()) return;
+  try {
+    const j = await UPD.latest();
+    if (UPD.compare(j.ver, app.getVersion()) <= 0) return;
+    if (updPrompted === j.ver) return;
+    updPrompted = j.ver;
+    pvLog('info', '发现新版本', { current: app.getVersion(), latest: j.ver });
+    win.webContents.send('update:available', {
+      ver: j.ver, size: j.size, name: j.name, page: j.page, notes: j.notes
+    });
+  } catch { /* 断网 / GitHub 不通：当没更新，不打扰用户 */ }
+}
+
 app.whenReady().then(() => {
   settings = readSettings();
 
@@ -1064,6 +1083,11 @@ app.whenReady().then(() => {
 
   pendingOpen = argImagePath(process.argv);
   createWindow();
+  /* 启动 9 秒后查一次更新，只查安装版（开发版没有 version 落地的安装包，查了也没法装）。
+     为什么等：首屏预算（空闲内存、首图耗时）是硬指标，网络请求不能挤在启动路径上。 */
+  if (app.isPackaged && !process.env.PV_NO_UPDATE) {
+    setTimeout(() => { void autoCheckUpdate(); }, 9000);
+  }
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
   });
@@ -4419,19 +4443,130 @@ ipcMain.handle('ai:download', async (e) => {
   if (!aiModels) return { ok: false, kind: 'module-missing', err: '组件模块缺失' };
   if (aiDlAbort) return { ok: false, kind: 'busy', err: '已经在下载了' };
   aiDlAbort = new AbortController();
+  /* 下载日志（2026-12-16 用户第 4 条）。
+     背景：模型卡在 2.6MB 那次，应用的日志里只有「启动」「打开图片」两行 ——
+     是哪个源、下到多少、为什么停，全都没有，只能靠翻 .part 的字节数猜。
+     这里按「源切换 / 每 10% / 收口」记三档，粒度和排查成本对齐：
+     一个文件最多十来行，不会把日志刷满，但足够回答「卡在哪、换没换源」。 */
+  const dlT0 = Date.now();
+  const dlMark = new Map();
+  const dlLog = (level, msg, extra) => { try { pvLog(level, msg, extra); } catch { /* 记日志失败不影响下载 */ } };
+  dlLog('info', 'AI 组件下载开始', { dir: aiModelDir() });
   try {
     const r = await aiModels.download(aiModelDir(), {
       signal: aiDlAbort.signal,
-      onProgress: (p) => { try { e.sender.send('ai:progress', p); } catch { /* 窗口关了 */ } }
+      onProgress: (p) => {
+        try { e.sender.send('ai:progress', p); } catch { /* 窗口关了 */ }
+        try {
+          if (p.phase === 'start' || p.phase === 'resume') {
+            dlLog('info', 'AI 组件下载取源', {
+              file: p.name, idx: `${p.idx + 1}/${p.count}`, src: p.src,
+              has: p.got, total: p.total, resume: p.phase === 'resume'
+            });
+          } else if (p.phase === 'retry') {
+            dlLog('warn', 'AI 组件下载这一源没成', {
+              file: p.name, src: p.src, has: p.got, total: p.total, err: p.err
+            });
+          } else if (p.phase === 'bytes') {
+            /* 每 10% 记一次：够看出「还活着但极慢」与「彻底不动」的区别 */
+            const pct = Math.floor((p.got / Math.max(1, p.total)) * 10) * 10;
+            const key = `${p.name}:${p.src}`;
+            if (dlMark.get(key) !== pct) {
+              dlMark.set(key, pct);
+              dlLog('info', 'AI 组件下载进度', { file: p.name, pct, has: p.got, total: p.total, src: p.src });
+            }
+          }
+        } catch { /* 日志自己的异常不许影响下载 */ }
+      }
     });
+    const sec = Math.round((Date.now() - dlT0) / 1000);
+    if (r && r.ok) dlLog('info', 'AI 组件下载完成', { sec, skipped: !!r.skipped, tries: r.tries, resumed: r.resumed });
+    else dlLog('error', 'AI 组件下载失败', { sec, kind: r && r.kind, err: r && r.err, tries: r && r.tries });
     return r;
   } catch (err) {
+    dlLog('error', 'AI 组件下载抛出', { sec: Math.round((Date.now() - dlT0) / 1000), err: String((err && err.message) || err) });
     return { ok: false, kind: 'net', err: String((err && err.message) || err) };
   } finally {
     aiDlAbort = null;
   }
 });
 ipcMain.handle('ai:cancel', () => { if (aiDlAbort) aiDlAbort.abort(); return { ok: true }; });
+
+/* ---------------- 自动更新（2026-12-16 用户第 5 条） ----------------
+ * 主进程只做「查 / 下 / 起安装包」三件事，文案与按钮全在渲染层。
+ * 下到 userData/updates，不动安装目录 —— 安装目录可能有写保护（装到 Program Files 时）。
+ */
+let upAbort = null;
+function updDir() {
+  const d = path.join(app.getPath('userData'), 'updates');
+  try { fs.mkdirSync(d, { recursive: true }); } catch { /* 建不了就等下载时报错 */ }
+  return d;
+}
+ipcMain.handle('update:check', async () => {
+  if (!UPD) return { ok: false, err: '更新模块缺失' };
+  try {
+    const j = await UPD.latest();
+    const cur = app.getVersion();
+    const diff = UPD.compare(j.ver, cur);
+    pvLog('info', '检查更新', { current: cur, latest: j.ver, newer: diff > 0 });
+    return { ok: true, current: cur, ...j, newer: diff > 0 };
+  } catch (err) {
+    /* 查不到（断网、GitHub 不通、被墙）不是错误事件：不写 error 级，免得日志里全是噪声 */
+    pvLog('warn', '检查更新失败', { err: String((err && err.message) || err) });
+    return { ok: false, err: String((err && err.message) || err) };
+  }
+});
+ipcMain.handle('update:download', async (e) => {
+  if (!UPD) return { ok: false, err: '更新模块缺失' };
+  if (upAbort) return { ok: false, err: '已经在下载了' };
+  upAbort = new AbortController();
+  try {
+    const j = await UPD.latest();
+    const cur = app.getVersion();
+    if (UPD.compare(j.ver, cur) <= 0) return { ok: false, err: '已经是最新版本' };
+    const dest = path.join(updDir(), j.name);
+    pvLog('info', '开始下载更新', { ver: j.ver, name: j.name, size: j.size });
+    let lastPct = -1;
+    await UPD.download(j.url, dest, {
+      total: j.size,
+      signal: upAbort.signal,
+      onProgress: (p) => {
+        const pct = p.total ? Math.floor((p.got / p.total) * 100) : 0;
+        try { e.sender.send('update:progress', { got: p.got, total: p.total, pct }); } catch { /* 窗口关了 */ }
+        if (pct !== lastPct && pct % 10 === 0) {
+          lastPct = pct;
+          pvLog('info', '更新下载进度', { pct, got: p.got, total: p.total });
+        }
+      }
+    });
+    pvLog('info', '更新下载完成', { ver: j.ver, dest });
+    return { ok: true, ver: j.ver, path: dest };
+  } catch (err) {
+    pvLog('error', '更新下载失败', { err: String((err && err.message) || err) });
+    return { ok: false, err: String((err && err.message) || err) };
+  } finally {
+    upAbort = null;
+  }
+});
+ipcMain.handle('update:install', async (_e, p) => {
+  const file = String(p || '');
+  if (!file || !fs.existsSync(file)) return { ok: false, err: '安装包不在了，请重新下载' };
+  try {
+    /* detached + unref：壳退出时不能把安装包一起带走。
+       NSIS 安装器会自己等旧进程退出（它按 exe 名判断），这里先 spawn 再 quit。 */
+    const child = spawn(file, [], { detached: true, stdio: 'ignore' });
+    child.unref();
+    pvLog('info', '启动更新安装包', { file });
+    setTimeout(() => { app.quit(); }, 800);
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, err: String((err && err.message) || err) };
+  }
+});
+ipcMain.handle('update:open', async (_e, url) => {
+  try { await shell.openExternal(String(url || 'https://github.com/wangyuewuque/yetu/releases/latest')); return { ok: true }; }
+  catch (err) { return { ok: false, err: String((err && err.message) || err) }; }
+});
 /* Real-ESRGAN 组件（增强档专用）。与 AI 抠图同一个规矩：没四验通过不给用。 */
 let upDlAbort = null;
 ipcMain.handle('upscale:status', async () => {

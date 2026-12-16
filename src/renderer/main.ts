@@ -491,6 +491,13 @@ interface PvApi {
   aiFolder?(): Promise<{ ok: boolean; err?: string; dir?: string }>;
   aiClear?(): Promise<{ ok?: boolean; removed?: string[] }>;
   onAiProgress?(cb: (p: AiProgress) => void): () => void;
+  /* ---- 自动更新（2026-12-16 用户第 5 条）：查 / 下 / 起安装包，地址由主进程自己读 Releases ---- */
+  updateCheck?(): Promise<{ ok: boolean; current?: string; ver?: string; tag?: string; size?: number; name?: string; page?: string; notes?: string; newer?: boolean; err?: string }>;
+  updateDownload?(): Promise<{ ok: boolean; ver?: string; path?: string; err?: string }>;
+  updateInstall?(p: string): Promise<{ ok: boolean; err?: string }>;
+  updateOpen?(url: string): Promise<{ ok: boolean; err?: string }>;
+  onUpdateAvailable?(cb: (i: { ver: string; size: number; name: string; page?: string; notes?: string }) => void): () => void;
+  onUpdateProgress?(cb: (p: { got: number; total: number; pct: number }) => void): () => void;
   /* ---- 文件操作（F2 ⑤）。全部返回结构化结果，不用抛异常表达「名字不合法」 ---- */
   rename?(from: string, name: string, opts?: { actualExt?: string }): Promise<FsRename>;
   renameMany?(list: Array<{ from: string; to: string }>): Promise<{ ok: boolean; done: string[]; failed: Array<{ path: string; error: string }> }>;
@@ -714,6 +721,12 @@ interface PvHooks {
   /** 滚轮缩放开关（R3）：get 读当前值，set 直接设定（不走 click 取反）。
    *  判据要的是绝对状态，取反会读到上一轮持久化留下的值。 */
   wheel: { get(): boolean; set(on: boolean): boolean; mode(): 'zoom' | 'flip' };
+  /** 自动更新（2026-12-16）：判据只验「有新版时那条小条画成什么样」，不真的下 91MB */
+  update: {
+    show(i: { ver: string; size: number }): boolean;
+    state(): { hidden: boolean | 'until-found' | null; text: string; path: string; busy: boolean; btn: string };
+    hide(): boolean;
+  };
   open(path: string, opts?: { maxEdge?: number }): Promise<Timings>;
   /** 三个打开入口在「对话框回来之后」的真实落点（探针走同一条产品函数） */
   openImageAt(path: string): Promise<boolean>;
@@ -3669,7 +3682,12 @@ function closePanelById(id: string): void {
     case 'an': if (an.active()) exitAnnot(); break;
     case 'tn': if (!isHidden($('tn'))) exitTone(); break;
     case 'sc': if (scanCtl?.active()) exitScan(); break;
-    case 'mt': if (matteCtl?.active()) exitMatte(); break;
+    /* AI 在算的时候不许收面板（用户第 3 条）：收了结果照样回来，
+       于是「人在浏览态，图已经被抠了」。 */
+    case 'mt':
+      if (aiComputing) { showToast('AI 还在算（几秒），算完再关', 2400); break; }
+      if (matteCtl?.active()) exitMatte();
+      break;
     case 'ex': if (exportCtl?.active()) exitExport(); break;
     case 'pref': if (prefShown()) closePrefs(); break;
     default: break;
@@ -3739,6 +3757,12 @@ let panelCompleting = false;
 async function completePanel(target: string, mode: 'save' | 'as' | 'discard'): Promise<boolean> {
   const panel = editPanelOfTarget(target);
   if (!panel) return false;
+  /* AI 正在算：这时候落步/保存/放弃都会让结果落进一个已经不成立的上下文
+     （用户第 3 条：算的中途关掉编辑，回来时图已经被抠了）。 */
+  if (aiComputing && panel === 'mt') {
+    showToast('AI 还在算（几秒），算完再保存或退出', 2600);
+    return false;
+  }
   if (mode === 'discard') { cancelTool(panel); return true; }
   if (panelCompleting) return false;
   panelCompleting = true;
@@ -3822,6 +3846,8 @@ async function leaveEditAsk(): Promise<'ok' | 'discard' | 'cancel'> {
  * 有未保存改动才问，没改动直接收面板；放弃则从磁盘重载当前图。
  */
 async function exitEditing(): Promise<void> {
+  /* 抠图面板正在算 AI：退出编辑等于把面板拆掉，结果回来会落进浏览态（用户第 3 条）。 */
+  if (aiComputing) { showToast('AI 还在算（几秒），算完再退出编辑', 2600); return; }
   const r = await leaveEditAsk();
   if (r === 'cancel') return;
   const p = last?.path || '';
@@ -8005,6 +8031,12 @@ function syncMattePanel(): void {
       ? `${h.undo} 步可撤${h.redo ? ` / ${h.redo} 步可重做` : ''}（${Math.round(h.bytes / 1024)}KB）`
       : '';
   }
+  /* 面板顶栏那组 ↶ / ▷ / ↷ 的灰亮（2026-12-16 用户第 2 条）。
+     它原来只在 updateStatus() 里刷 —— 而画一笔、魔棒点一下、反选都不经过 updateStatus，
+     于是文字已经写着「1 步可撤」，箭头却还是 disabled，点它一点反应都没有；
+     右键菜单与 Ctrl+Z 各自现算 canUndoAny()，所以那两个是好的。
+     三个入口本来就共用 doUndo()，缺的只是这一步刷新。 */
+  syncUndoButtons();
 }
 
 function bindMattePanel(): void {
@@ -8105,6 +8137,11 @@ function bindMattePanel(): void {
  */
 let aiState: AiStatus | null = null;
 let aiBusy = false;
+/* AI 推理在飞（2026-12-16 用户第 3 条）。
+   与 aiBusy 分开：下载可以在后台慢慢跑，推理不行 —— 推理期间用户一关面板，
+   结果回来照样 adopt 进文档，人已经在浏览态，却看到图被判了一次抠图。
+   这个标志同时负责「禁操作」：画布按下、面板按钮、完成/×/退出编辑都让路。 */
+let aiComputing = false;
 let aiUnsub: (() => void) | null = null;
 let aiMsgTimer = 0;
 /** 状态的"代次"。开面板会顺手刷一次状态，用户也可能同时在点下载 ——
@@ -8212,16 +8249,44 @@ async function aiDoDownload(): Promise<void> {
   }
 }
 
+/* AI 推理期间的「禁操作」（2026-12-16 用户第 3 条）。
+   只挡 layer：面板整块 pointer-events:none（连标题栏的完成/×一起挡），
+   顶栏的「完成 ▾」在面板外，单独 disabled；编辑菜单那条路由 exitEditing 自己挡。
+   不用逐按钮 disable：算完还得把每个按钮恢复成它「本来该是」的样子
+   （AI 按钮要不要灰取决于组件状态），那种恢复逻辑迟早会写错一个。 */
+function aiLock(on: boolean): void {
+  const mt = $('mt');
+  if (mt) {
+    mt.style.pointerEvents = on ? 'none' : '';
+    mt.setAttribute('aria-busy', on ? 'true' : 'false');
+  }
+  const ex = $('exBtn') as HTMLButtonElement | null;
+  if (on) { if (ex) ex.disabled = true; return; }
+  /* 解锁时交给状态函数重新算一遍，不要在这里猜 */
+  updateStatus();
+}
+
 async function aiDoMatte(): Promise<{ ok: boolean; err?: string; ms?: number; coverage?: number; aspect?: number; w?: number; h?: number; ridge?: { med: number; frac: number } }> {
   if (aiBusy || !matteCtl || !cur) return { ok: false, err: 'not-ready' };
   const sz = matteCtl.sizes();
   if (!sz) return { ok: false, err: 'no-mask-size' };
   aiBusy = true;
+  aiComputing = true;
   const btn = $('mtAi') as HTMLButtonElement | null;
   if (btn) { btn.disabled = true; btn.textContent = '算…'; }
+  /* 算的时候把面板与画布都锁住（用户第 3 条）：几秒内产生的任何编辑，
+     都会在 adopt 之后被整份蒙版覆盖掉，用户白画。 */
+  aiLock(true);
+  /* 结果只对「发起这次计算的那张图 + 那个还开着的面板」有效。
+     cur 是渲染层此刻的位图对象，换图/重开同文件都会换成新对象。 */
+  const docRef = cur;
   const t0 = performance.now();
   try {
     const { mask, ridge } = await aiMask(cur, sz.mw, sz.mh);
+    if (!matteCtl || !matteCtl.active() || docRef !== cur) {
+      aiMsg('这次计算作废了（面板已关或换了图），蒙版没改', true);
+      return { ok: false, err: 'aborted' };
+    }
     /* 低置信守卫。v2（u2netp）的现场：一张白纸/合同在它眼里没有主体 ——
        原始输出 max 0.078、覆盖率 0.07%，装进去等于把整张图删掉，
        用户看到的却是「AI 抠图」点了以后图没了，所以 <1% 一律拒绝。
@@ -8299,6 +8364,8 @@ async function aiDoMatte(): Promise<{ ok: boolean; err?: string; ms?: number; co
     return { ok: false, err: msg };
   } finally {
     aiBusy = false;
+    aiComputing = false;
+    aiLock(false);
     if (btn) { btn.disabled = false; btn.textContent = 'AI 抠图'; }
   }
 }
@@ -10129,6 +10196,8 @@ function bindInteractions(): void {
     }
     /* 抠图态：画笔/魔棒/套索吃掉按下，不能顺手把画布拖走 */
     if (matteCtl?.active()) {
+      /* AI 算的过程中不接受落笔：adopt 一装，这几笔就白画了（用户第 3 条） */
+      if (aiComputing) return;
       matteRing(e.clientX, e.clientY);
       const r = cv.getBoundingClientRect();
       const d = dpr();
@@ -14865,9 +14934,18 @@ function menuSingle(target?: string): MenuEntry[] {
       ]
     },
     { label: '', sep: true },
+    /* R54-1：单张浏览右键 —— 「进入全屏」改叫「全屏」，下面加「工作台」（和全屏同组）。
+       hint 照 F11 / F9 写；工作台这一项和 F9 走同一条门（编辑中不能换图）。 */
     {
-      label: fsOn ? '退出全屏' : '进入全屏', hint: fsOn ? 'Esc' : 'F11',
+      label: fsOn ? '退出全屏' : '全屏', hint: fsOn ? 'Esc' : 'F11',
       act: () => { void toggleFs(); }
+    },
+    {
+      label: '工作台', hint: 'F9',
+      act: () => {
+        if (editingLocked()) { showToast('编辑中不能换图：先点「完成」或按 Esc 退出编辑', 2400); return; }
+        void setLibOpen(true);
+      }
     },
     { label: '', sep: true },
     /* （用户第 4 条）顺序：【编辑、在文件夹中打开、移动到文件夹、复制路径】 */
@@ -15701,12 +15779,100 @@ async function convertPortable(): Promise<void> {
   renderPrefs();
 }
 
+/* ---------------- 自动更新（2026-12-16 用户第 5 条） ----------------
+ * 一条常驻但不抢焦点的小条：有新版才出现，忽略后就地收起（本次运行不再提）。
+ * 为什么不用弹窗：弹窗必须点「确定」才能继续看图，用户正在编辑时最烦这个。
+ * 为什么按钮只有两个：能做的事只有「下」和「以后再说」，多一个「打开页面」就多一条歧路。
+ */
+type UpdateInfo = { ver: string; size: number; name: string; page?: string; notes?: string };
+let updInfo: UpdateInfo | null = null;
+let updPath = '';
+let updBusy = false;
+let updIgnored = false;
+let updUnsub: (() => void) | null = null;
+
+function updBar(): HTMLElement {
+  let el = document.getElementById('updBar');
+  if (el) return el;
+  el = document.createElement('div');
+  el.id = 'updBar';
+  el.hidden = true;
+  el.innerHTML =
+    '<span class="updt" id="updTxt"></span>'
+    + '<span class="upda"><button type="button" id="updGo" class="primary">下载并安装</button>'
+    + '<button type="button" id="updLater">以后再说</button></span>';
+  document.body.appendChild(el);
+  (el.querySelector('#updLater') as HTMLButtonElement).addEventListener('click', () => {
+    updIgnored = true;
+    el!.hidden = true;
+  });
+  (el.querySelector('#updGo') as HTMLButtonElement).addEventListener('click', () => { void updAct(); });
+  return el;
+}
+
+function updPaint(text: string): void {
+  const el = updBar();
+  el.hidden = false;
+  const t = el.querySelector('#updTxt') as HTMLElement | null;
+  if (t) t.textContent = text;
+  const go = el.querySelector('#updGo') as HTMLButtonElement | null;
+  if (go) {
+    go.disabled = updBusy;
+    go.textContent = updPath ? '安装并重启' : (updBusy ? '正在下载…' : '下载并安装');
+  }
+}
+
+function showUpdateBar(i: UpdateInfo): void {
+  if (updIgnored) return;
+  updInfo = i;
+  updPaint(`发现新版本 ${i.ver}（${fmtMB(i.size)}）· 当前 ${appVer || '?'}`);
+}
+
+async function updAct(): Promise<void> {
+  if (updBusy) return;
+  if (updPath) { void api.updateInstall?.(updPath); return; }
+  if (!api.updateDownload) return;
+  updBusy = true;
+  updPaint('正在下载更新…（断了可以再点一次）');
+  if (api.onUpdateProgress) {
+    updUnsub = api.onUpdateProgress((p: { got: number; total: number; pct: number }) => {
+      updPaint(`正在下载更新 ${p.pct}% · ${fmtMB(p.got)} / ${fmtMB(p.total)}`);
+    });
+  }
+  try {
+    const r = await api.updateDownload() as { ok: boolean; ver?: string; path?: string; err?: string };
+    if (r && r.ok && r.path) {
+      updPath = r.path;
+      updPaint(`新版本 ${r.ver} 已下好，点「安装并重启」完成升级`);
+      showToast('更新已下载，点小条上的「安装并重启」', 3200);
+    } else {
+      updPaint(`下载失败：${(r && r.err) || '未知原因'} · 可以再点一次`);
+    }
+  } finally {
+    if (updUnsub) { updUnsub(); updUnsub = null; }
+    updBusy = false;
+    const go = document.getElementById('updGo') as HTMLButtonElement | null;
+    if (go) go.disabled = false;
+  }
+}
+
+/** 手动检查（设置面板右上角的版本号就是入口）：点一下，有/没有/查不到各给一句话 */
+async function updCheckNow(): Promise<void> {
+  if (!api.updateCheck) { showToast('这个版本不带更新检查', 2200); return; }
+  const r = await api.updateCheck() as { ok: boolean; current?: string; ver?: string; size?: number; name?: string; page?: string; notes?: string; newer?: boolean; err?: string };
+  if (!r || !r.ok) { showToast('检查更新失败：' + ((r && r.err) || '网络不通'), 3200); return; }
+  if (!r.newer) { showToast(`已是最新版本 v${r.current}`, 2200); return; }
+  showUpdateBar({ ver: r.ver || '', size: r.size || 0, name: r.name || '', page: r.page, notes: r.notes });
+  showToast(`发现新版本 ${r.ver}`, 2400);
+}
+
 function renderPrefs(): void {
   const st = $('pfStage');
   /* 显示真实应用版本。schemaVersion 藏在 title 里 —— 排障时能看，用户不会把它当版本号。 */
   if (st) {
     st.textContent = appVer ? `v${appVer}` : '—';
-    st.title = snap ? `应用版本 ${appVer || '未知'}（配置结构 v${snap.schemaVersion}）` : '';
+    st.title = `${snap ? `应用版本 ${appVer || '未知'}（配置结构 v${snap.schemaVersion}）` : '应用版本'} · 点一下检查更新`;
+    st.classList.add('pfver');
   }
   /* 预览档：选中的高亮。snap 里没有就按默认 2000 画，不要让三档全灭 */
   const edge = snap ? snap.previewEdge : PREVIEW_MAX_EDGE;
@@ -16730,6 +16896,12 @@ async function boot(): Promise<void> {
       renderPrefs();
     } catch { /* 拿不到就不显示最近 */ }
   }
+  /* 自动更新（用户第 5 条）：主进程查到新版推过来才画那条小条；
+     设置面板右上角的版本号是手动检查的入口（点一下就知道有没有新版）。 */
+  if (api.onUpdateAvailable) {
+    api.onUpdateAvailable((i: UpdateInfo) => { try { showUpdateBar(i); } catch { /* 画不出就不打扰 */ } });
+  }
+  $('pfStage')?.addEventListener('click', () => { void updCheckNow(); });
   updateStatus();
   window.__pv.ready = true;
 
@@ -16777,6 +16949,22 @@ async function boot(): Promise<void> {
 // gate 驱动入口：必须在 boot 之前挂好，避免竞态
 const timings: Timings[] = [];
 window.__pv = {
+  /* 自动更新（2026-12-16 用户第 5 条）：判据只碰 UI，不真的去下 91MB。
+     show 走的是主进程事件到达时同一个函数，所以「画出来什么样」与线上一致。 */
+  update: {
+    show: (i: { ver: string; size: number }) => { showUpdateBar({ ver: String(i.ver), size: Number(i.size) || 0, name: '' }); return true; },
+    state: () => {
+      const el = document.getElementById('updBar');
+      const txt = document.getElementById('updTxt');
+      return {
+        hidden: el ? el.hidden : null,
+        text: txt ? txt.textContent : '',
+        path: updPath, busy: updBusy,
+        btn: (document.getElementById('updGo') || {}).textContent || ''
+      };
+    },
+    hide: () => { const el = document.getElementById('updBar'); if (el) el.hidden = true; return true; }
+  },
   /* 滚轮缩放开关（R3）：get/set 都是绝对状态，判据不必靠 click 取反 ——
      取反会读到上一轮跑剩下的持久化值，判据就成了「看上次怎么收场」。 */
   wheel: {

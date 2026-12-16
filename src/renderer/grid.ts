@@ -601,6 +601,9 @@ export function createGrid(cfg: {
 
   /* ---------------- 鼠标 ---------------- */
 
+  /** 拖框的起手。i = 按下那一下落在哪一格；-1 = 空白处。
+   *  R54（用户第 4 条）：空白处也进同一套 down 状态 —— 用户要从空白往图片上拖框选
+   *  （以前空白处直接 return，拖不出框；还会让浏览器起文字选区，见下面的 mousedown）。 */
   let down: { i: number; x: number; y: number; moved: boolean; ctrl: boolean } | null = null;
 
   const indexAt = (clientX: number, clientY: number): number => {
@@ -613,19 +616,49 @@ export function createGrid(cfg: {
     return Math.min(list.length - 1, row * cols + col);
   };
 
+  /**
+   * 拖框矩形（网格**内容**坐标）几何上碰到的格子，升序索引。
+   *
+   * 为什么按几何算、不拿首末格换算成索引区间（旧做法）：
+   *   · 从空白起手没有「首格」，旧做法只从图块上起手；
+   *   · 跨行时矩形在每行各是一段，索引区间会把框外的行尾 / 下一行行首选进来
+   *     （3 列网格里 2×2 的框 = {1,2,4,5}，索引区间会多出 3）。
+   * 仍然不看 DOM：没渲染的行也照样算（S23 的同一条理由 —— 2000 张只渲染几行）。
+   * 「擦到边/角就算碰到」：格子盒子与矩形有正面积相交（left < x1 && left+TILE > x0 …）。
+   */
+  const cellsInRect = (x0: number, y0: number, x1: number, y1: number): number[] => {
+    const out: number[] = [];
+    if (!list.length || cols < 1 || totalRows < 1) return out;
+    const clampCol = (c: number): number => Math.max(0, Math.min(cols - 1, c));
+    const clampRow = (r: number): number => Math.max(0, Math.min(totalRows - 1, r));
+    /* 先按 STEP 粗筛行列范围，再逐个用格子盒子精判（落在行缝/列缝里的会被滤掉）；
+       矩形拖出网格外时，首末行列先夹到 0 / 末行末列，不会越界。 */
+    const c0 = clampCol(Math.floor((x0 - PAD) / STEP));
+    const c1 = clampCol(Math.floor((x1 - PAD) / STEP));
+    const r0 = clampRow(Math.floor((y0 - PAD) / STEP));
+    const r1 = clampRow(Math.floor((y1 - PAD) / STEP));
+    for (let r = r0; r <= r1; r++) {
+      const top = PAD + r * STEP;
+      if (!(top < y1 && top + TILE > y0)) continue;
+      for (let c = c0; c <= c1; c++) {
+        const left = PAD + c * STEP;
+        if (!(left < x1 && left + TILE > x0)) continue;
+        const idx = r * cols + c;
+        if (idx < list.length) out.push(idx);
+      }
+    }
+    return out;
+  };
+
   const onDown = (e: PointerEvent): void => {
     if (e.button !== 0) return;
     const t = (e.target as HTMLElement).closest('.tile') as HTMLElement | null;
     const i = t ? Number(t.dataset.i) : -1;
-    if (i < 0) {
-      /* R9（用户第 19 条）：空白左键 = 取消选择，和 Windows 资源管理器一致。
-         以前这里直接 return，选中之后无论点哪里都取消不掉 —— 只能 Esc，
-         而 Esc 是这个软件里没人会猜到的键。
-         **不启动框选**：框选从图块上起手，点空白只想「什么都没选」，
-         手一抖划出一个框会把刚取消的选择又选回来。 */
-      if (sel.set.length) step({ kind: 'clear' });
-      return;
-    }
+    /* R54（用户第 4 条）：
+       · 空白处起手也进拖框流程（以前直接 return，从空白往图上拖什么都没有）。
+       · 按下时**不动**选择：没拖开就在 onUp 里当单击清选择（R9 第 19 条的
+         「空白左键 = 取消选择」保留）；拖开了就按矩形重算 —— 和资源管理器一致。
+       · down 只记坐标，命中一律走几何（cellsInRect），拖到未渲染的行也算。 */
     down = { i, x: e.clientX, y: e.clientY, moved: false, ctrl: e.ctrlKey || e.metaKey };
     scroll.setPointerCapture(e.pointerId);
   };
@@ -634,20 +667,23 @@ export function createGrid(cfg: {
     if (!down) return;
     if (!down.moved && Math.abs(e.clientX - down.x) + Math.abs(e.clientY - down.y) < 4) return;
     down.moved = true;
-    const to = indexAt(e.clientX, e.clientY);
     const r = scroll.getBoundingClientRect();
-    const x1 = Math.min(down.x, e.clientX) - r.left;
-    const y1 = Math.min(down.y, e.clientY) - r.top;
-    const w = Math.abs(e.clientX - down.x);
-    const h = Math.abs(e.clientY - down.y);
+    /* 内容坐标：+ scrollTop 才和格子同一个坐标系（#gridBox 是 #gridScroll 的绝对定位子元素，
+       滚动后不加 scrollTop 框会画在错的地方）。 */
+    const cx = (clientX: number): number => clientX - r.left;
+    const cy = (clientY: number): number => clientY - r.top + scroll.scrollTop;
+    const x0 = Math.min(cx(down.x), cx(e.clientX));
+    const x1 = Math.max(cx(down.x), cx(e.clientX));
+    const y0 = Math.min(cy(down.y), cy(e.clientY));
+    const y1 = Math.max(cy(down.y), cy(e.clientY));
     marquee.hidden = false;
-    marquee.style.left = `${x1}px`;
-    marquee.style.top = `${y1}px`;
-    marquee.style.width = `${w}px`;
-    marquee.style.height = `${h}px`;
-    /* 框选按**索引**走（from/to），不是按 DOM 节点：拖到未渲染的行也照样选中。
-       这条是 S23 的全部意义 —— 按节点算的话，1200 行只渲染了 5 行就会被截断。 */
-    step({ kind: 'box', from: down.i, to, ctrl: down.ctrl });
+    marquee.style.left = `${x0}px`;
+    marquee.style.top = `${y0}px`;
+    marquee.style.width = `${x1 - x0}px`;
+    marquee.style.height = `${y1 - y0}px`;
+    /* 框选按**几何矩形**走（cellsInRect），不是按 DOM 节点、也不是索引区间：
+       未渲染的行照样选中（S23），跨行时只选矩形真正碰到的格子（R54）。 */
+    step({ kind: 'cells', ids: cellsInRect(x0, y0, x1, y1), ctrl: down.ctrl });
   };
 
   const onUp = (e: PointerEvent): void => {
@@ -656,8 +692,13 @@ export function createGrid(cfg: {
     down = null;
     marquee.hidden = true;
     try { scroll.releasePointerCapture(e.pointerId); } catch { /* 忽略 */ }
-    /* 没拖动 = 单击。Ctrl/Shift 语义交给模型，网格不自己判。 */
-    if (!d.moved) step({ kind: 'click', i: d.i, ctrl: e.ctrlKey || e.metaKey, shift: e.shiftKey });
+    /* 没拖动 = 单击。Ctrl/Shift 语义交给模型，网格不自己判。
+       空白处单击 = 清选择（R9：和资源管理器一致）。清选择挪到 onUp 而不是 onDown：
+       按下时还没拖，就先清了的话，按住空白拖框（或 Ctrl 加选）永远拖不出来。 */
+    if (!d.moved) {
+      if (d.i < 0) { if (sel.set.length) step({ kind: 'clear' }); }
+      else step({ kind: 'click', i: d.i, ctrl: e.ctrlKey || e.metaKey, shift: e.shiftKey });
+    }
   };
 
   /* 双击打开。为什么不能只认 e.target.closest('.tile')：
@@ -697,6 +738,14 @@ export function createGrid(cfg: {
   scroll.addEventListener('pointercancel', onUp);
   scroll.addEventListener('dblclick', onDbl);
   scroll.addEventListener('contextmenu', onCtx);
+  /* R54（用户第 4 条）：左键按下不让浏览器起「文字选区 / 原生拖动选区」。
+     以前只监听 pointerdown、空白处又直接 return —— 浏览器从空白处起了文字选区，
+     一拖把工具栏按钮的文字也刷进去（用户图 3），再按在选区里拖还会变成原生「拖动选区」
+     把框选顶掉（用户图 2 的禁止光标）。Chromium 里选区与原生拖拽都从 mousedown 的默认
+     行为来，preventDefault 掉它即可（click / dblclick 照常派发）。 */
+  scroll.addEventListener('mousedown', (e) => { if (e.button === 0) e.preventDefault(); });
+  /* 兜底：别处已有选区时，拖进网格也不该起原生拖拽 */
+  scroll.addEventListener('dragstart', (e) => { e.preventDefault(); });
 
   let scrollRaf = 0;
   scroll.addEventListener('scroll', () => {

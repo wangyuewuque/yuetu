@@ -618,6 +618,27 @@ body.fs #film { flex-basis: 96px; }
 #toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
 #toast[hidden] { display: none; }
 
+/* 更新条（2026-12-16 用户第 5 条）。
+   位置贴着状态栏上方、居中偏左 —— 那里是「看图的空白带」，不压图片中心；
+   层级 45：高于拖放遮罩(30)与全屏提示(40)，低于 toast(50)/菜单(60)，
+   于是「已是最新版本」这类一次性提示还能盖在它上面。 */
+#updBar {
+  position: fixed; left: 50%; bottom: 42px; transform: translateX(-50%);
+  z-index: 45; display: flex; align-items: center; gap: 10px;
+  max-width: min(720px, calc(100vw - 40px));
+  padding: 7px 10px 7px 14px; border-radius: 9px;
+  background: var(--panel); border: 1px solid var(--line);
+  color: var(--text); font-size: 12.5px; line-height: 1.5;
+  box-shadow: 0 10px 28px var(--shadow);
+}
+#updBar[hidden] { display: none; }
+#updBar .updt { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#updBar .upda { flex: 0 0 auto; display: flex; gap: 6px; }
+#updBar button { font-size: 12.5px; }
+/* 设置面板右上角的版本号现在可点：它是「检查更新」的入口，得看得出能按 */
+#pfStage.pfver { cursor: pointer; }
+#pfStage.pfver:hover { color: var(--accent); }
+
 /* ---------------- 右键菜单 ----------------
    用 DOM 而不是 Electron 的 Menu：原生菜单在 Windows 上跟系统主题走，
    浅色主题里会冒出一块深色菜单，而且菜单项内容无法被门禁断言。
@@ -808,6 +829,9 @@ body.gridmode #name, body.gridmode #dirty { display: none; }
   align-items: center; gap: 10px;
   height: 40px; padding: 0 12px;
   background: var(--panel); border-bottom: 1px solid var(--line);
+  /* R54（用户第 4 条）：在工作台里从图片区往工具栏方向拖框，按钮文字曾被网页选区刷蓝。
+     工具条本身不允许选文字；里面的搜索输入框单独放开（见 #gbar #gSearch）。 */
+  user-select: none;
 }
 /* 左段「图片库 · N 张」已删（2026-12-05）：和状态栏重复，还挤按钮。
    中间那段锁成一行：窗口再窄也只缩按钮内边距，不换行 —— 竖排的「全
@@ -885,6 +909,7 @@ body.kb #gFind:focus-within { outline: 2.5px solid var(--ring); outline-offset: 
   height: 22px; padding: 0; margin: 0;
   border: 0; border-radius: 0; background: transparent;
   color: var(--text); font: inherit; font-size: 12px; outline: none;
+  user-select: text; -webkit-user-select: text;
 }
 #gbar #gSearch::placeholder { color: var(--dim); }
 #gbar #gFind .gx {
@@ -907,6 +932,9 @@ body.kb #gFind:focus-within { outline: 2.5px solid var(--ring); outline-offset: 
   /* contain:layout 让 2000 行的高度变化不影响外层布局；不写 paint 是因为
      滚出视口的行已经不在 DOM 里了，多一层 paint 反而挡住 sticky 之类后续需求 */
   contain: layout;
+  /* R54（用户第 4 条）：网格区里左键只做选择/框选，不许划出文字选区。
+     光靠拖框的 preventDefault 不够 —— 别处已有选区时拖进这里也会被带出高亮。 */
+  user-select: none;
 }
 
 /* 空文件夹提示：铺满滚动区（不含操作条），不接指针 —— 用户还能用上面的操作条 */

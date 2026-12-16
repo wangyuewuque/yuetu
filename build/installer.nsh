@@ -1,4 +1,4 @@
-﻿; 文件关联（P1-39）：安装时写、卸载时清、便携版不写。
+; 文件关联（P1-39）：安装时写、卸载时清、便携版不写。
 ;
 ; 为什么自己写而不是用 electron-builder 的 fileAssociations 字段：
 ;   运行时的「设为默认打开方式」(main.js 的 app:register-default) 写的是
@@ -75,7 +75,7 @@ var pvInstallCtl
 !macroend
 
 !macro customInit
-  ; 脚本化/静默安装可以直接指定：YueTu-1.0.0-x64.exe /S /D=E:\app /PVDataDir=E:\pvdata
+  ; 脚本化/静默安装可以直接指定：YueTu-1.1.0-x64.exe /S /D=E:\app /PVDataDir=E:\pvdata
   ${GetParameters} $R0
   ${GetOptions} $R0 "/PVDataDir=" $R1
   ${If} $R1 == ""

@@ -22,6 +22,7 @@ _review/
 fixtures/
 tools/
 *.log
+启动日志.txt
 
 # 证书与私钥：绝对不要提交
 certs/

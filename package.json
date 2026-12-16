@@ -1,7 +1,7 @@
 {
   "name": "yuetu",
   "productName": "阅图",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "阅图 · 图片工作台 · 多文件夹浏览 · 裁剪旋转矫正标注调色转换抠图",
   "main": "main.js",
   "author": "wangyuewuque",

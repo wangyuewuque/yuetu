@@ -55,6 +55,14 @@ export type SelAction =
    * 虚拟列表里没渲染的行没有 DOM，按节点算就会漏（spec S23 专判这条）。
    */
   | { kind: 'box'; from: number; to: number; ctrl?: boolean }
+  /**
+   * 框选（矩形）：ids = 拖框**几何上碰到的**格子索引（可任意、不必连续；网格按矩形算好）。
+   * 为什么和 box 分开：box 是「索引区间 from..to」，只适合单行；跨行时矩形碰到的是一块
+   * 行列矩形，换算成索引是每行一段、中间有空洞（3 列网格里 2×2 的框 = {1,2,4,5}，不是 1..5），
+   * 硬用 box 会把框外的行尾 / 下一行行首选进来。R54 修工作台框选时加。
+   * 语义：ctrl = 并集（同 box）；空 ids 不带 ctrl = 清空（拖出个空框 = 没选中），带 ctrl = 不变。
+   */
+  | { kind: 'cells'; ids: number[]; ctrl?: boolean }
   /** 右键落在第 i 项上 */
   | { kind: 'context'; i: number }
   /** 删除（用户删除 / 外部删除都走这条，调用方决定传哪些 id） */
@@ -147,6 +155,22 @@ export function selectionStep(s: SelState, a: SelAction, n: number): SelState {
       const r = span(cf, ct);
       if (a.ctrl) return { anchor: st.anchor == null ? cf : st.anchor, lead: ct, set: uniq([...st.set, ...r]) };
       return { anchor: cf, lead: ct, set: r };
+    }
+
+    case 'cells': {
+      if (n <= 0) return emptySelection();
+      /* ids 由网格按矩形算好（几何命中）；这里只做清洗（越界丢掉、升序去重）。
+         空框：不带 ctrl 时清空 —— 与「把框拖没了 = 没选中」一致；带 ctrl 时保持原样。 */
+      const ids = uniq((Array.isArray(a.ids) ? a.ids : []).filter((i) => i < n));
+      if (!ids.length) return a.ctrl ? st : emptySelection();
+      if (a.ctrl) {
+        return {
+          anchor: st.anchor == null ? ids[0] : st.anchor,
+          lead: ids[ids.length - 1],
+          set: uniq([...st.set, ...ids])
+        };
+      }
+      return { anchor: ids[0], lead: ids[ids.length - 1], set: ids };
     }
 
     case 'context': {

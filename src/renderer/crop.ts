@@ -1134,6 +1134,12 @@ export function createCrop(host: CropHost) {
   /** 指针离开画布：光标回到默认，别留一个 resize 光标挂在上面 */
   function pointerLeave(): void {
     hover = null;
+    /* 只有裁剪自己在用画布光标时才清（2026-12-16 用户第 1 条）。
+       这句原来是无条件执行的，而它和抠图共用同一个 `#cv.style.cursor`：
+       指针路过右侧面板 → stage 收到 pointerleave → 这里的 '' 把抠图的
+       笔刷光标（圈画在 cursor 图里）一起抹掉，回到画布也没有任何路径再贴回去，
+       屏幕上只剩兜底的 crosshair —— 用户看到的就是「笔刷圈丢了」。 */
+    if (!st) return;
     const el = $('cv');
     if (el) el.style.cursor = '';
   }

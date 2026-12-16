@@ -7,7 +7,7 @@
  * P0 报告实测过 next 页面里 `api.readFile('C:/Windows/win.ini')` 能返回内容，
  * 那说明暴露面完全没设边界。
  *
- * 实际暴露的 98 个方法（改这里必须同步改这段注释，P0 复测 P2-2 就是注释与能力面不符；
+ * 实际暴露的 104 个方法（改这里必须同步改这段注释，P0 复测 P2-2 就是注释与能力面不符；
  * 这条一致性现在由门禁 `src/preload-surface` 判：声明的数字、下面列的名字、代码里的键
  * 三者必须互相对得上，漏写一个条目就红 —— 数字写错了没人发现的年代结束了）：
  *   readFile   仅图片扩展名 + 主进程二次校验 + 512MB 上限
@@ -104,6 +104,12 @@
  *   aiInfer：把 512×512 RGBA 交给独立 AI 进程，返回 512×512 alpha
  *   aiRelease：结束 AI 推理进程（空闲释放 / 报错后重试前）
  *   onAiProgress      下载进度（文件级 + 字节级），**回调返回一个取消订阅的函数**
+ *   updateCheck       问 GitHub Releases 有没有比当前更新的版本（只读 API；下载地址由主进程自己取）
+ *   updateDownload    让主进程把新版安装包下到 userData/updates（.part → 校验 → 改名）
+ *   updateInstall     起已下载的安装包并退出当前进程（路径由主进程核过，页面传不进任意命令）
+ *   updateOpen        在系统浏览器里打开更新页 / 下载页
+ *   onUpdateAvailable 发现新版时推一条（版本 / 说明 / 安装包信息），回调返回取消订阅函数
+ *   onUpdateProgress  更新下载进度（文件级 + 字节级），回调返回取消订阅函数
  *   upscaleStatus：Real-ESRGAN 组件四验（exe/dll/param/bin）；不读内容
  *   upscaleFolder     打开 Real-ESRGAN 组件目录（手动放/检查文件用）
  *   upscaleDownload   下载并解压 Real-ESRGAN Windows 包（zip → PowerShell 解压 → 四验）
@@ -341,6 +347,23 @@ contextBridge.exposeInMainWorld('api', {
     const h = (_e, p) => { try { cb(p); } catch { /* 页面已卸载 */ } };
     ipcRenderer.on('ai:progress', h);
     return () => ipcRenderer.removeListener('ai:progress', h);
+  },
+  /* ---- 自动更新（2026-12-16 用户第 5 条）----
+     页面只能「问有没有新版 / 让壳去下 / 让壳起安装包」，拿不到任意 URL 的执行权：
+     下载地址由主进程自己从 Releases 读，页面传不进来。 */
+  updateCheck: () => ipcRenderer.invoke('update:check'),
+  updateDownload: () => ipcRenderer.invoke('update:download'),
+  updateInstall: (p) => ipcRenderer.invoke('update:install', p),
+  updateOpen: (url) => ipcRenderer.invoke('update:open', url),
+  onUpdateAvailable: (cb) => {
+    const h = (_e, p) => { try { cb(p); } catch { /* 页面已卸载 */ } };
+    ipcRenderer.on('update:available', h);
+    return () => ipcRenderer.removeListener('update:available', h);
+  },
+  onUpdateProgress: (cb) => {
+    const h = (_e, p) => { try { cb(p); } catch { /* 页面已卸载 */ } };
+    ipcRenderer.on('update:progress', h);
+    return () => ipcRenderer.removeListener('update:progress', h);
   },
   /* Real-ESRGAN（增强档）。与 AI 抠图分开：一个走 exe，一个走 ONNX 进程。 */
   upscaleStatus: () => ipcRenderer.invoke('upscale:status'),
