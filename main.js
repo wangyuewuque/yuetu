@@ -4498,7 +4498,10 @@ ipcMain.handle('ai:cancel', () => { if (aiDlAbort) aiDlAbort.abort(); return { o
  */
 let upAbort = null;
 function updDir() {
-  const d = path.join(app.getPath('userData'), 'updates');
+  /* 2026-12-16（R56-2）：放数据目录（安装时选的 E 盘 huancun），不放 app.getPath('userData')。
+     userData 永远在 C:\Users\…\AppData\Roaming\阅图 —— 实测下载 91MB 安装包落到了 C 盘，
+     违背「数据不要固定在 C 盘」；数据目录由 dataDir() 统一解析（程序里选的 > 安装时选的 > 默认）。 */
+  const d = path.join(dataDir(), 'updates');
   try { fs.mkdirSync(d, { recursive: true }); } catch { /* 建不了就等下载时报错 */ }
   return d;
 }
@@ -4525,11 +4528,18 @@ ipcMain.handle('update:download', async (e) => {
     const cur = app.getVersion();
     if (UPD.compare(j.ver, cur) <= 0) return { ok: false, err: '已经是最新版本' };
     const dest = path.join(updDir(), j.name);
-    pvLog('info', '开始下载更新', { ver: j.ver, name: j.name, size: j.size });
+    pvLog('info', '开始下载更新', { ver: j.ver, name: j.name, size: j.size, sha256: j.sha256 || '' });
     let lastPct = -1;
+    let lastSrc = '';
     await UPD.download(j.url, dest, {
       total: j.size,
+      sha256: j.sha256 || '',
       signal: upAbort.signal,
+      onSource: (u) => {
+        if (u === lastSrc) return;
+        lastSrc = u;
+        pvLog('info', '更新下载源', { src: u });
+      },
       onProgress: (p) => {
         const pct = p.total ? Math.floor((p.got / p.total) * 100) : 0;
         try { e.sender.send('update:progress', { got: p.got, total: p.total, pct }); } catch { /* 窗口关了 */ }
