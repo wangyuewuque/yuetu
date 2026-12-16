@@ -4574,7 +4574,7 @@ ipcMain.handle('update:install', async (_e, p) => {
   }
 });
 ipcMain.handle('update:open', async (_e, url) => {
-  try { await shell.openExternal(String(url || 'https://github.com/wangyuewuque/yetu/releases/latest')); return { ok: true }; }
+  try { await shell.openExternal(String(url || 'https://github.com/wangyuewuque/yuetu/releases/latest')); return { ok: true }; }
   catch (err) { return { ok: false, err: String((err && err.message) || err) }; }
 });
 /* Real-ESRGAN 组件（增强档专用）。与 AI 抠图同一个规矩：没四验通过不给用。 */
