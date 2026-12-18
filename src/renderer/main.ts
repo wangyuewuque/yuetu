@@ -1290,6 +1290,8 @@ interface PvHooks {
     cut(paths: string[], destDir: string): Promise<{ paths: string[]; destDir: string }>;
     paste(destDir: string): Promise<void>;
     clip(): { paths: string[]; cut: boolean };
+    movePick(paths: string[]): Promise<void>;
+    setOpenFolder(fn: ((opts: unknown) => Promise<string | null>) | null): void;
     openRename(path: string): boolean;
     input(v: string): void;
     commit(): Promise<boolean>;
@@ -1548,10 +1550,24 @@ let pendingGridLead = '';
 
 /* （2026-12-05）胶片条下线后「进网格前是否展开」这件事不再需要记录，变量已删。 */
 
+/** 把多选开关状态同步到按钮和网格（R57 第 8 条）。 */
+function syncGridMultiUi(): void {
+  const b = document.getElementById('gMulti') as HTMLButtonElement | null;
+  if (b) b.setAttribute('aria-pressed', gridMultiOn ? 'true' : 'false');
+  gridView.setMultiSelect(gridMultiOn);
+}
+/** 离开网格/工作台时把多选开关复位，避免下次进来还误带着 Ctrl 状态。 */
+function resetGridMulti(): void {
+  if (!gridMultiOn) return;
+  gridMultiOn = false;
+  syncGridMultiUi();
+}
+
 function setGridMode(on: boolean): void {
   if (on === gridMode) return;
   /* 离开网格之前记下选中项，收起工作台时单张要落到同一张。 */
   if (!on) {
+    resetGridMulti();
     const st = gridView.sel.state();
     const lead = st.lead;
     const f = st.set.length && lead !== null && lead >= 0 ? gridView.file(lead) : null;
@@ -1743,14 +1759,16 @@ function updateGridStatus(): void {
      同一行之隔重复两遍，还把中间六颗按钮挤成竖排。 */
   const selEl = $('gSel');
   const k = gridView.sel.state().set.length;
+  const note = k && gridOpNote ? `（${gridOpNote}）` : '';
   /* 「已选 N 张」现在显示在顶栏（R9 用户要求），紧挨「打开 / 工作台」。
-     #gSel 留在原处只为兼容旧脚本，文本照写、不显示。 */
-  if (selEl) selEl.textContent = k ? `已选 ${k} 张` : '';
+     #gSel 留在原处只为兼容旧脚本，文本照写、不显示。
+     R57 第 4 条：操作状态跟在张数后的括号里（已复制 / 已剪切 / 已粘贴）。 */
+  if (selEl) selEl.textContent = k ? `已选 ${k} 张${note}` : '';
   const barSel = $('barSel');
   if (barSel) {
-    barSel.textContent = k ? `已选 ${k} 张` : '';
+    barSel.textContent = k ? `已选 ${k} 张${note}` : '';
     barSel.hidden = !k;
-    barSel.title = k ? `已选中 ${k} 张图片` : '';
+    barSel.title = k ? `已选中 ${k} 张图片${note}` : '';
   }
 
   /* 按钮可用性：没有选中项时「重命名/删除/复制/剪切」点下去只能弹一句提示，
@@ -1952,7 +1970,13 @@ gridView = createGrid({
       }
       openMenuAt(x, y, f ? f.path : undefined);
     },
-    onSelect: () => { updateGridStatus(); syncLibCurrent(); }
+    onSelect: () => {
+      /* 选中项一变，上一次复制/剪切/粘贴的状态就不再对应这批图，先清掉；
+         操作函数自己会在选完新一批后写入「已粘贴」等状态。 */
+      gridOpNote = '';
+      updateGridStatus();
+      syncLibCurrent();
+    }
   }
 });
 
@@ -2241,7 +2265,7 @@ function openLibMenu(node: LibNode | null, x: number, y: number): void {
   if (!node) {
     /* 左栏空白：先刷新/添加，再收起，最后清空。 */
     renderMenu([
-      { label: '刷新', hint: 'F5', act: () => { void libView.refresh().then(() => showToast('已刷新', 1600)); } },
+      { label: '刷新', hint: 'F5', act: () => { void libRefreshAllNow(); } },
       { label: '添加文件夹…', act: () => { void libAddFolders(); } },
       { label: '', sep: true },
       { label: '收起工作台', hint: 'F9', act: () => { void setLibOpen(false); } },
@@ -2264,7 +2288,7 @@ function openLibMenu(node: LibNode | null, x: number, y: number): void {
     { label: '新建子文件夹…', act: () => { void libNewFolder(node.path); } },
     {
       label: '刷新',
-      act: () => { void libView.refresh(node.path).then(() => showToast('已刷新', 1600)); }
+      act: () => { void libRefreshAllNow(); }
     },
     /* 粘贴只在剪贴板有东西时**出现**（R9 用户第 18a 条：「参考 Windows 的右键」）。
        以前是常驻 + disabled：菜单里永远挂一条灰的，用户会以为「我的复制没成功」。 */
@@ -2552,8 +2576,22 @@ async function libTrashFolder(path: string): Promise<void> {
     okText: '移到回收站'
   });
   if (!ok) return;
+  /* R57 第 6 条：删之前先让当前正在看的图和网格缩略图队列停下来：
+     Windows 上正在被打开的文件/正在读的图会让 shell.trashItem 报占用或拒绝访问。
+     主进程那边还会清 libvips 缓存、清只读属性并做更长退避重试（见 trashWithRetry）。 */
+  const cur = currentPath();
+  if (cur && pathInDir(cur, path)) { try { close(); } catch { /* 忽略 */ } }
+  if (gridMode) {
+    gridView.close();
+    updateGridStatus();
+  }
   const r = await libView.trashFolder(path);
-  if (!r.ok) { showToast('删除失败：' + (r.error || ''), 4200); return; }
+  if (!r.ok) {
+    /* 失败时把网格按当前树重新铺回来，不能让用户看到一片空白。 */
+    if (gridMode) await refreshLibraryView().catch(() => undefined);
+    showToast('删除失败：' + (r.error || ''), 4200);
+    return;
+  }
   showToast(`已把「${name}」移到回收站`, 2600);
 }
 
@@ -13508,6 +13546,23 @@ function sameDir(a: string, b: string): boolean {
   const norm = (p: string): string => p.replace(/[\\/]+$/, '').replace(/\//g, '\\').toLowerCase();
   return !!a && !!b && norm(a) === norm(b);
 }
+/** p 是不是在 dir 里面（含 dir 本身）。删文件夹前用它判断当前图/网格是否被这次删除波及。 */
+function pathInDir(p: string, dir: string): boolean {
+  if (!p || !dir) return false;
+  const a = p.replace(/[\\/]+$/, '').replace(/\//g, '\\').toLowerCase();
+  const b = dir.replace(/[\\/]+$/, '').replace(/\//g, '\\').toLowerCase();
+  return a === b || a.startsWith(b + '\\');
+}
+/** R57 第 4 条：工作台最近一次操作状态（已复制/已剪切/已粘贴），显示在「已选 N 张」后的括号里。
+ *  用户改变选中项时清空，避免「已选 1 张（已复制）」其实选的是另一张。 */
+let gridOpNote = '';
+/** R57 第 8 条：多选开关（等效按住 Ctrl）。 */
+let gridMultiOn = false;
+/** R57 第 7 条：右键「移动到文件夹」上一次选过的目的目录。
+ *  只存内存变量，关闭软件自然丢弃，不写 settings。 */
+let moveToLastDir = '';
+/** 测试钩子：门禁/探针可在页面里替换「选择文件夹」的系统对话框（原生对话框不在渲染进程内）。 */
+let openFolderOverride: ((opts: unknown) => Promise<string | null>) | null = null;
 const dirOfPath = (p: string): string => {
   const i = Math.max(p.lastIndexOf('\\'), p.lastIndexOf('/'));
   return i > 0 ? p.slice(0, i) : p;
@@ -13604,8 +13659,12 @@ async function performRename(from: string, raw: string): Promise<FsRename> {
  * 所以这里先按 keepPath 在新清单里找回索引，找不到才落到第一张。
  */
 async function refreshLibraryView(keepPath?: string): Promise<void> {
-  const picked = libView.selected();
-  await libView.refresh(picked);
+  let picked = libView.selected();
+  /* R57 第 3 条：多根工作台里在 A 剪切、到 B 粘贴后，A 的树计数与网格都要更新。
+     旧代码只 refresh(picked) 重扫当前节点所在的根，源根 A 是旧缓存；
+     改为不传参重扫所有根，再按当前选中节点重铺网格（刷新按钮/右键刷新也走这里）。 */
+  await libView.refresh();
+  if (picked && !libView.nodeAt(picked)) picked = '';
   const node = libView.nodeAt(picked);
   const list = libView.filesFor(picked);
   if (!list.length) { await showLibraryFiles([], node); return; }
@@ -13656,6 +13715,14 @@ async function refreshLibraryView(keepPath?: string): Promise<void> {
   idx = -1;
   await open(list[0].path, { why: 'lib' });
   updateZoomLabel();
+}
+
+/** R57 第 3 条：左栏「刷新」按钮 / 右键菜单刷新都要重扫所有根并重铺工作台网格。
+ *  以前只 libView.refresh() 更新树计数，网格仍拿着旧清单（源文件夹里剪走的图还在）。 */
+async function libRefreshAllNow(): Promise<void> {
+  if (libOpen) await refreshLibraryView();
+  else await libView.refresh();
+  showToast('已刷新', 1600);
 }
 
 /* 第 8 条：改成 async 并**返回一个真的 Promise**。
@@ -14505,6 +14572,8 @@ async function commitBatchRotate(): Promise<boolean> {
 async function doCopyOrCut(paths: string[], cut: boolean): Promise<void> {
   if (!paths.length) return;
   clip = { paths: paths.slice(), cut };
+  gridOpNote = cut ? '已剪切' : '已复制';
+  updateGridStatus();
   showToast(`${cut ? '已剪切' : '已复制'} ${paths.length} 张`);
 }
 
@@ -14569,11 +14638,32 @@ async function doPaste(destDir: string): Promise<void> {
   /* 复制不带 keep：新文件是新路径，原来那张继续亮着 —— 这正是用户要的
      「复制是增加一张，浏览的还是原来的那张」。 */
   await refreshAfterFs(keep || undefined);
-  /* 第 8 条：粘贴完把**刚写出来的那几张**设为选中。
-     以前粘完什么也不选：文件是出现了，但目录里本来就有几十张，用户看不出哪几张是新的
-     ——「粘完就找不到粘的东西」。剪切也一样，`r.done` 里已经是移动后的新路径。 */
+  /* R57 第 5 条：粘贴后跳到粘贴的图片处。
+     如果粘贴目标不在当前左栏选中的节点下（例如在左栏右键另一个文件夹→「粘贴到这里」），
+     先把工作台切到目标文件夹，等新文件出现在网格里，再选中、滚到可视区并闪一下。 */
   if (gridMode && r.done.length) {
-    selectGridPaths(r.done);
+    const picked = libView.selected();
+    const targetNode = libView.nodeAt(destDir);
+    if (targetNode && !(picked === '' || pathInDir(destDir, picked))) {
+      libView.select(targetNode.path);
+      await waitInGrid(r.done[0], 1200);
+    }
+    /* 只选网格里确实存在的（目标节点可能被搜索词/过滤挡住）；全找不到时保留空选，不硬塞旧下标。 */
+    const present = r.done.filter((p) => findInGrid(p) >= 0);
+    if (present.length) {
+      selectGridPaths(present);
+      const at = findInGrid(present[0]);
+      if (at >= 0) {
+        gridView.scrollTo(at);
+        /* scrollTo 只改 scrollTop；虚拟滚动要等下一帧 scroll 事件才把目标行挂进 DOM，
+           立即 flash 会找不到格子。等一帧（略加余量）再闪，用户才看得到定位反馈。 */
+        await new Promise<void>((res) => { setTimeout(res, 90); });
+        gridView.flash(at);
+      }
+    }
+    /* 第 4 条：粘贴后的操作状态显示在「已选 N 张」后的括号里。
+       selectGridPaths 会触发 onSelect 清空旧状态，所以必须在它之后写。 */
+    gridOpNote = '已粘贴';
     updateGridStatus();
   }
 }
@@ -14587,8 +14677,15 @@ async function doPaste(destDir: string): Promise<void> {
 async function moveToPickedFolder(paths: string[]): Promise<void> {
   if (!paths.length) return;
   if (!api.openFolder || !api.moveFiles) { showToast('这个壳没有移动能力'); return; }
-  const dest = await api.openFolder({ title: '移动到…' }).catch(() => null);
+  /* R57 第 7 条：本次会话记住上次「移动到…」选过的目的目录，只存在内存里，
+     关闭软件即丢弃；不传 remember 给主进程，避免污染 settings.lastDir。 */
+  const opts: Record<string, unknown> = { title: '移动到…', remember: false };
+  if (moveToLastDir) opts.defaultPath = moveToLastDir;
+  const dest = openFolderOverride
+    ? await openFolderOverride(opts).catch(() => null)
+    : await api.openFolder(opts).catch(() => null);
   if (!dest) return;
+  moveToLastDir = dest;
   const r = await api.moveFiles(paths, dest).catch(() => null);
   if (!r) { showToast('移动失败：主进程没有返回'); return; }
   if (!r.done.length) {
@@ -16656,6 +16753,10 @@ async function boot(): Promise<void> {
    * 这一排按钮和右键菜单**共用同一套动作**（menuTargets / doCopyOrCut / doTrash …）：
    * 两条路各写一遍的话，右键里改了「删除要不要二次确认」，操作条就会不同步。
    * 目标一律取 `menuTargets('')` = 当前选中的那些；没选中时按钮是灰的（见 updateGridStatus）。 */
+  $('gMulti').addEventListener('click', () => {
+    gridMultiOn = !gridMultiOn;
+    syncGridMultiUi();
+  });
   $('gAll').addEventListener('click', () => {
     /* 2026-12-05 修：以前是「有选中就清空」，于是「选了一张 → 点全选」得到的是
        取消选择（用户报的那条「没有全选的效果」）。正确语义：没全选就全选，
@@ -16767,7 +16868,7 @@ async function boot(): Promise<void> {
   $('libAdd').addEventListener('click', () => { void libAddFolders(); });
   $('libEmptyAdd').addEventListener('click', () => { void libAddFolders(); });
   $('libRefresh').addEventListener('click', () => {
-    void libView.refresh().then(() => showToast('已刷新', 1600));
+    void libRefreshAllNow();
   });
   $('libNew').addEventListener('click', () => { void libNewFolder(); });
   $('libReveal').addEventListener('click', () => {
@@ -17186,7 +17287,7 @@ window.__pv = {
       return libView.stat();
     },
     async refresh() {
-      await libView.refresh(libView.selected());
+      await libView.refresh();
       await showLibraryFiles(libView.filesFor(libView.selected()), libView.nodeAt(libView.selected()));
       return libView.stat();
     },
@@ -17408,6 +17509,10 @@ window.__pv = {
     },
     paste(destDir: string) { return doPaste(destDir); },
     clip() { return { paths: clip.paths.slice(), cut: clip.cut }; },
+    /* R57 第 7 条：右键「移动到文件夹」测试入口；openFolder 用系统原生对话框，
+       探针用 setOpenFolder 注入一个返回目标目录的替身并记录传入的 opts。 */
+    movePick(paths: string[]) { return moveToPickedFolder(paths); },
+    setOpenFolder(fn: ((opts: unknown) => Promise<string | null>) | null) { openFolderOverride = typeof fn === 'function' ? fn : null; },
     /* 弹窗三件套：门禁能像用户那样「开弹窗 → 填名字 → 回车」 */
     openRename(path: string) { void doRename(path); return !$('rename').hidden; },
     input(v: string) { ($('renameInput') as HTMLInputElement).value = v; },

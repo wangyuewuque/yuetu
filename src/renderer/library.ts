@@ -592,6 +592,8 @@ export function createLibrary(cfg: {
     }
     /* 以前展开过的节点继续展开：重扫之后树突然全折叠，用户会以为「刷新把我的目录弄丢了」 */
     eachNode(roots, (n) => { if (n.children.length && expanded.has(norm(n.path).toLowerCase())) expanded.add(norm(n.path).toLowerCase()); });
+    /* 选中的节点已经不在了（被删/被外部改名）：退回「全部」，否则调用方拿旧路径会得到空清单。 */
+    if (sel && !findNode(sel)) sel = '';
     render();
     /* 这里**不**回调 onPick：刷新只该更新树上的计数，不该把用户正在看的那张换掉。
        重铺清单由调用方决定（见 main.ts 的 refreshLibraryView —— 它要按 keepPath 找回索引）。 */
@@ -649,18 +651,24 @@ export function createLibrary(cfg: {
     return { ok: true, path: target };
   }
 
-  async function trashFolder(path: string): Promise<{ ok: boolean; error?: string }> {    if (!api.trash) return { ok: false, error: '当前壳没有删除通道' };
+  async function trashFolder(path: string): Promise<{ ok: boolean; error?: string }> {
+    if (!api.trash) return { ok: false, error: '当前壳没有删除通道' };
     const r = await api.trash([path]).catch(() => null);
     const fail = r && r.failed && r.failed[0];
     if (!r || fail) return { ok: false, error: (fail && fail.error) || '删除失败' };
     const parent = dirOf(path);
     const wasRoot = roots.some((x) => same(x.path, path));
-    if (wasRoot) await removeRoot(path);
-    else await refresh(parent);
-    if (sel && (same(sel, path) || norm(sel).toLowerCase().startsWith(norm(path).toLowerCase() + '\\'))) {
-      sel = '';
+    if (wasRoot) {
+      /* removeRoot 自己会清掉落在被删树里的 sel 并调用 onPick 重铺网格。 */
+      await removeRoot(path);
+    } else {
+      await refresh(parent);
+      if (sel && (same(sel, path) || norm(sel).toLowerCase().startsWith(norm(path).toLowerCase() + '\\'))) sel = '';
       render();
-      hooks?.onPick?.(allFiles(), null);
+      /* R57 第 6 条：删子文件夹成功后也通知调用方重铺当前选中清单。
+         旧代码只 refresh(parent) 且只在 sel 落在被删路径下才 onPick ——
+         选中父文件夹删掉子文件夹时，网格里子文件夹的图还挂着。 */
+      hooks?.onPick?.(filesFor(sel), sel ? findNode(sel) : null);
     }
     return { ok: true };
   }
@@ -672,7 +680,11 @@ export function createLibrary(cfg: {
     const r = await api.moveFiles(src, dest).catch(() => null);
     const done = (r && r.done) || [];
     const fail = (r && r.failed && r.failed[0]) || null;
-    if (done.length) await refresh(dest);
+    if (done.length) {
+      /* R57 第 3 条：多根之间移动后源根计数也要更新，所以重扫全部根。 */
+      await refresh();
+      hooks?.onPick?.(filesFor(sel), sel ? findNode(sel) : null);
+    }
     return { ok: !fail, moved: done.length, error: fail ? fail.error : undefined };
   }
 

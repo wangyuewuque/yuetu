@@ -3,7 +3,7 @@
 阅图（YueTu）**自己写的代码**以 MIT 发布。安装包里同时包含第三方组件，它们按各自的许可证分发。
 其中 **libvips 和 libheif 是 LGPL-3.0**，有额外义务——这是上传 GitHub / 发布 Release 时唯一需要认真对待的一条，见第 2 节。
 
-核对日期：2026-12-15　对应版本：阅图 1.1.0
+核对日期：2026-12-15　对应版本：阅图 1.1.1（依赖清单与 1.1.0 一致）
 
 核对方式：读 `node_modules/*/package.json` 的 license 字段与包内 LICENSE 文件、`dist/win-unpacked/resources/app.asar` 的实际内容、上游模型卡与仓库。下面的位置和版本都是从实际产物里查出来的，不是凭印象写的。
 

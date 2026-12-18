@@ -148,6 +148,9 @@ export interface Grid {
    * 「我刚刚看的那张」。同一时刻它和选中态（`.sel`）是两件事，可以并存。
    */
   setCurrent(p: string | null): void;
+  /** R57 第 8 条：多选开关。开启后单击/框选等效于按住 Ctrl，不用一直按着 Ctrl。 */
+  setMultiSelect(on: boolean): void;
+  multiSelect(): boolean;
   /** 当前清单（拷贝）。调用方要把它交给胶片条/翻页，不能拿着内部的数组改 */
   all(): GridFile[];
   /**
@@ -220,6 +223,26 @@ export function createGrid(cfg: {
   let again: (() => Promise<GridFile[]>) | null = null;
   /** 清单是否跨多个文件夹：是就在磁贴上标出「来自哪个文件夹」 */
   let multiFolder = false;
+  /** R57 第 8 条：多选开关。开启后单击/框选都按 Ctrl 处理 */
+  let multiOn = false;
+
+  /** 框选拖动状态（R57 第 1/2 条）：
+   *  sx/sy 是按下时换算好的**网格内容坐标**，不是屏幕坐标 ——
+   *  滚轮把页面拉下去之后 scrollTop 变了，起点仍钉在原来那张图上，
+   *  上方已经框进来的一批不会因为滚动而丢掉。cx/cy 保存最近一次指针的
+   *  客户端坐标，滚轮滚动时没有新的 pointermove 也能重算当前边的内容坐标。 */
+  let down: {
+    i: number;
+    x: number;
+    y: number;
+    cx: number;
+    cy: number;
+    sx: number;
+    sy: number;
+    moved: boolean;
+    ctrl: boolean;
+    pointerId: number;
+  } | null = null;
 
   /** 挂载中的行容器（复用到 maxRows 个，不随滚动新增） */
   const rowPool: HTMLElement[] = [];
@@ -601,11 +624,72 @@ export function createGrid(cfg: {
 
   /* ---------------- 鼠标 ---------------- */
 
+  /** 多选开关等效 Ctrl；真实按住 Ctrl/Meta 仍然照常生效 */
+  const effectiveCtrl = (e: { ctrlKey?: boolean; metaKey?: boolean }): boolean =>
+    !!e.ctrlKey || !!e.metaKey || multiOn;
+
+  let dragAutoRaf = 0;
+  const stopAutoScroll = (): void => {
+    if (dragAutoRaf) { cancelAnimationFrame(dragAutoRaf); dragAutoRaf = 0; }
+  };
+
+  /** 按 down 里的内容锚点与最近一次指针位置重画框选框、重算选中项。
+   *  滚轮滚动和自动下拉都走这里，所以页面动了以后框选框与选区跟着一起更新。 */
+  const drawDrag = (): void => {
+    if (!down || !down.moved) return;
+    const r = scroll.getBoundingClientRect();
+    const curX = down.cx - r.left;
+    const curY = down.cy - r.top + scroll.scrollTop;
+    const x0 = Math.min(down.sx, curX);
+    const x1 = Math.max(down.sx, curX);
+    const y0 = Math.min(down.sy, curY);
+    const y1 = Math.max(down.sy, curY);
+    marquee.hidden = false;
+    marquee.style.left = `${x0}px`;
+    marquee.style.top = `${y0}px`;
+    marquee.style.width = `${x1 - x0}px`;
+    marquee.style.height = `${y1 - y0}px`;
+    /* 框选按**几何矩形**走（cellsInRect），不是按 DOM 节点、也不是索引区间：
+       未渲染的行照样选中（S23），跨行时只选矩形真正碰到的格子（R54）。 */
+    step({ kind: 'cells', ids: cellsInRect(x0, y0, x1, y1), ctrl: down.ctrl });
+  };
+
+  /** 框选拖到视口底部/顶部时自动滚动（R57 第 1 条）。
+   *  指针停在底部边缘 44px 内开始加速，超出视口继续拖也不断；滚动后立即
+   *  重算选区，因此跨屏框选能一路选中还没挂载的行。 */
+  const autoScrollTick = (): void => {
+    dragAutoRaf = 0;
+    if (!down || !down.moved) return;
+    const r = scroll.getBoundingClientRect();
+    const y = down.cy;
+    const edge = 44;
+    let dy = 0;
+    if (y > r.bottom - edge) {
+      const f = Math.min(1, (y - (r.bottom - edge)) / edge);
+      dy = Math.round(4 + f * 26);
+      if (y > r.bottom) dy += Math.min(24, Math.round((y - r.bottom) * 0.5));
+    } else if (y < r.top + edge) {
+      const f = Math.min(1, ((r.top + edge) - y) / edge);
+      dy = -Math.round(4 + f * 26);
+      if (y < r.top) dy -= Math.min(24, Math.round((r.top - y) * 0.5));
+    }
+    if (!dy) return;
+    const maxTop = Math.max(0, scroll.scrollHeight - scroll.clientHeight);
+    const next = Math.max(0, Math.min(maxTop, scroll.scrollTop + dy));
+    /* 已经滚到顶/底：停下，不再空转 rAF；指针再移动时 onMove 会重新 arm。 */
+    if (next === scroll.scrollTop) return;
+    scroll.scrollTop = next;
+    drawDrag();
+    render();
+    dragAutoRaf = requestAnimationFrame(autoScrollTick);
+  };
+  const armAutoScroll = (): void => {
+    if (!dragAutoRaf) dragAutoRaf = requestAnimationFrame(autoScrollTick);
+  };
+
   /** 拖框的起手。i = 按下那一下落在哪一格；-1 = 空白处。
    *  R54（用户第 4 条）：空白处也进同一套 down 状态 —— 用户要从空白往图片上拖框选
    *  （以前空白处直接 return，拖不出框；还会让浏览器起文字选区，见下面的 mousedown）。 */
-  let down: { i: number; x: number; y: number; moved: boolean; ctrl: boolean } | null = null;
-
   const indexAt = (clientX: number, clientY: number): number => {
     if (!list.length) return -1;
     const r = scroll.getBoundingClientRect();
@@ -654,42 +738,42 @@ export function createGrid(cfg: {
     if (e.button !== 0) return;
     const t = (e.target as HTMLElement).closest('.tile') as HTMLElement | null;
     const i = t ? Number(t.dataset.i) : -1;
+    const r = scroll.getBoundingClientRect();
     /* R54（用户第 4 条）：
        · 空白处起手也进拖框流程（以前直接 return，从空白往图上拖什么都没有）。
        · 按下时**不动**选择：没拖开就在 onUp 里当单击清选择（R9 第 19 条的
          「空白左键 = 取消选择」保留）；拖开了就按矩形重算 —— 和资源管理器一致。
-       · down 只记坐标，命中一律走几何（cellsInRect），拖到未渲染的行也算。 */
-    down = { i, x: e.clientX, y: e.clientY, moved: false, ctrl: e.ctrlKey || e.metaKey };
+       · down 只记坐标，命中一律走几何（cellsInRect），拖到未渲染的行也算。
+       R57 第 2 条：起手点以内容坐标保存（sx/sy），滚轮滚动时不会跟着内容漂。 */
+    down = {
+      i, x: e.clientX, y: e.clientY,
+      cx: e.clientX, cy: e.clientY,
+      sx: e.clientX - r.left,
+      sy: e.clientY - r.top + scroll.scrollTop,
+      moved: false,
+      ctrl: effectiveCtrl(e),
+      pointerId: e.pointerId
+    };
     scroll.setPointerCapture(e.pointerId);
   };
 
   const onMove = (e: PointerEvent): void => {
     if (!down) return;
+    down.cx = e.clientX;
+    down.cy = e.clientY;
     if (!down.moved && Math.abs(e.clientX - down.x) + Math.abs(e.clientY - down.y) < 4) return;
     down.moved = true;
+    drawDrag();
     const r = scroll.getBoundingClientRect();
-    /* 内容坐标：+ scrollTop 才和格子同一个坐标系（#gridBox 是 #gridScroll 的绝对定位子元素，
-       滚动后不加 scrollTop 框会画在错的地方）。 */
-    const cx = (clientX: number): number => clientX - r.left;
-    const cy = (clientY: number): number => clientY - r.top + scroll.scrollTop;
-    const x0 = Math.min(cx(down.x), cx(e.clientX));
-    const x1 = Math.max(cx(down.x), cx(e.clientX));
-    const y0 = Math.min(cy(down.y), cy(e.clientY));
-    const y1 = Math.max(cy(down.y), cy(e.clientY));
-    marquee.hidden = false;
-    marquee.style.left = `${x0}px`;
-    marquee.style.top = `${y0}px`;
-    marquee.style.width = `${x1 - x0}px`;
-    marquee.style.height = `${y1 - y0}px`;
-    /* 框选按**几何矩形**走（cellsInRect），不是按 DOM 节点、也不是索引区间：
-       未渲染的行照样选中（S23），跨行时只选矩形真正碰到的格子（R54）。 */
-    step({ kind: 'cells', ids: cellsInRect(x0, y0, x1, y1), ctrl: down.ctrl });
+    if (e.clientY > r.bottom - 44 || e.clientY < r.top + 44) armAutoScroll();
+    else stopAutoScroll();
   };
 
   const onUp = (e: PointerEvent): void => {
     if (!down) return;
     const d = down;
     down = null;
+    stopAutoScroll();
     marquee.hidden = true;
     try { scroll.releasePointerCapture(e.pointerId); } catch { /* 忽略 */ }
     /* 没拖动 = 单击。Ctrl/Shift 语义交给模型，网格不自己判。
@@ -697,7 +781,7 @@ export function createGrid(cfg: {
        按下时还没拖，就先清了的话，按住空白拖框（或 Ctrl 加选）永远拖不出来。 */
     if (!d.moved) {
       if (d.i < 0) { if (sel.set.length) step({ kind: 'clear' }); }
-      else step({ kind: 'click', i: d.i, ctrl: e.ctrlKey || e.metaKey, shift: e.shiftKey });
+      else step({ kind: 'click', i: d.i, ctrl: effectiveCtrl(e), shift: e.shiftKey });
     }
   };
 
@@ -749,6 +833,9 @@ export function createGrid(cfg: {
 
   let scrollRaf = 0;
   scroll.addEventListener('scroll', () => {
+    /* R57 第 2 条：拖动框选时滚页面（滚轮/自动下拉）也要按新 scrollTop 重算选区，
+       不能等下一次 pointermove —— 否则停着不动时上方已框进来的内容会停在旧坐标。 */
+    if (down && down.moved) drawDrag();
     if (scrollRaf) return;
     scrollRaf = requestAnimationFrame(() => {
       scrollRaf = 0;
@@ -781,6 +868,8 @@ export function createGrid(cfg: {
 
   const close = (): void => {
     openGen++;
+    stopAutoScroll();
+    down = null;
     list = [];
     raw = [];
     /* 搜索词跟着清单一起清：close 之后再看网格（别处 open / 再进工作台）时，
@@ -1040,6 +1129,8 @@ export function createGrid(cfg: {
 
   return {
     open, openList, close, refresh, relayout, stat, scrollTo, flash, setTile, setQuery, setCurrent,
+    setMultiSelect(on: boolean) { multiOn = !!on; },
+    multiSelect: () => multiOn,
     query: () => tokens.join(' '),
     file: (i) => list[i] || null,
     all: () => list.slice(),

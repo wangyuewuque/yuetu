@@ -20,11 +20,18 @@ try {
   // 每个 worker 只给 1 个 libvips 线程：并发度由 worker 个数控制，
   // 否则 2 个 worker × 16 线程会把 CPU 打满，反而比串行还慢。
   sharp.concurrency(1);
+  // R57 第 6 条：worker 也不能留 libvips 进程级操作缓存，否则删文件/文件夹时
+  // 回收站操作会被这些缓存句柄顶住（主进程的 releaseVipsCache 管不到 worker）。
+  sharp.cache(false);
 } catch {
   sharp = null;
 }
 
 parentPort.on('message', async (m) => {
+  if (m && m.flush) {
+    if (sharp) { try { sharp.cache(false); } catch { /* 忽略 */ } }
+    return;
+  }
   if (!sharp) {
     parentPort.postMessage({ id: m.id, ok: false, error: 'no-sharp' });
     return;

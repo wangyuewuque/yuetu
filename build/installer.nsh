@@ -75,7 +75,7 @@ var pvInstallCtl
 !macroend
 
 !macro customInit
-  ; 脚本化/静默安装可以直接指定：YueTu-1.1.0-x64.exe /S /D=E:\app /PVDataDir=E:\pvdata
+  ; 脚本化/静默安装可以直接指定：YueTu-1.1.1-x64.exe /S /D=E:\app /PVDataDir=E:\pvdata
   ${GetParameters} $R0
   ${GetOptions} $R0 "/PVDataDir=" $R1
   ${If} $R1 == ""

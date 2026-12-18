@@ -1226,7 +1226,9 @@ ipcMain.handle('dialog:open-folder', async (_e, opt) => {
     properties: ['openDirectory', 'createDirectory']
   });
   if (r.canceled || !r.filePaths[0]) return null;
-  rememberDir(r.filePaths[0]);
+  /* R57 第 7 条：调用方传 remember:false 时只把本次选的目录当对话框默认位置，
+     不写进 settings.lastDir（例如工作台「移动到…」要求关闭软件后忘记目录）。 */
+  if (o.remember !== false) rememberDir(r.filePaths[0]);
   return r.filePaths[0];
 });
 
@@ -4069,21 +4071,68 @@ function releaseVipsCache() {
  * 只对 abort 重试 —— 权限不足、文件真的被别的程序独占，重试只是拖时间。
  */
 async function trashWithRetry(p) {
+  /* R57 第 6 条：工作台删文件夹时报「被占用 / 要管理员权限」。
+     加固三处（只影响回收站删除，不做永久删除）：
+       1) 文件夹：先让主进程与缩略图 worker 都松开 libvips 缓存，再开始删；
+       2) 文件夹：占用/拒绝访问类错误延长退避重试到约 4 秒（原来只重试 6 次共 ~0.8 秒，
+          且非 abort 错误一次就放弃）；
+       3) 文件夹：首轮遇到权限类错误时用 attrib 清掉待删目录里的只读/隐藏/系统属性再试。 */
+  let isDir = false;
+  try { isDir = fs.statSync(p).isDirectory(); } catch { isDir = false; }
+  if (isDir) {
+    try { thumbPool.flushCaches(); } catch { /* 忽略 */ }
+    releaseVipsCache();
+  }
   let last = '';
-  for (let i = 0; i < 6; i++) {
+  let attrsCleared = false;
+  const tries = isDir ? 10 : 6;
+  const delays = isDir
+    ? [60, 100, 180, 280, 380, 480, 580, 680, 760, 760]
+    : [40, 90, 150, 220, 300, 340];
+  const lockRe = /aborted|being used by another process|used by another process|sharing violation|EBUSY|EPERM|EACCES|access is denied|access denied|permission denied|占用|拒绝访问/i;
+  for (let i = 0; i < tries; i++) {
     try {
       await shell.trashItem(p);
       return { ok: true };
     } catch (err) {
       const msg = String((err && err.message) || err);
-      if (!/aborted/i.test(msg)) return { ok: false, error: msg, code: msg };
+      const retryable = isDir ? lockRe.test(msg) : /aborted/i.test(msg);
+      if (!retryable) return { ok: false, error: msg, code: msg };
       last = msg;
       /* 第一次失败才关缓存：正常删除不碰任何缓存设置（9MB 那条账，见 releaseVipsCache） */
-      if (i === 0) releaseVipsCache();
-      await new Promise((r) => setTimeout(r, 40 + [0, 50, 110, 180, 260, 340][i]));
+      if (i === 0) {
+        releaseVipsCache();
+        if (isDir) { try { thumbPool.flushCaches(); } catch { /* 忽略 */ } }
+      }
+      if (isDir && !attrsCleared && i >= 1 && /EPERM|EACCES|denied|permission|拒绝/i.test(msg)) {
+        attrsCleared = true;
+        await clearDeleteAttrs(p);
+      }
+      await new Promise((r) => setTimeout(r, delays[i]));
     }
   }
-  return { ok: false, error: '文件被占用，请稍后再试', code: last };
+  return {
+    ok: false,
+    error: isDir ? '文件夹仍被占用或权限不足（已自动等待约 4 秒），请关闭正在使用它的程序后再试' : '文件被占用，请稍后再试',
+    code: last
+  };
+}
+
+/** 清掉待删目录（含子孙）的只读/隐藏/系统属性，避免 attrib 拦住回收站移动。
+ *  只在回收站删除已因权限类错误失败后调用，只动即将被删除的那棵树。 */
+function clearDeleteAttrs(p) {
+  const run = (args) => new Promise((res) => {
+    try {
+      const c = spawn('attrib', args, { windowsHide: true });
+      c.on('close', () => res());
+      c.on('error', () => res());
+    } catch { res(); }
+  });
+  const norm = String(p || '').replace(/[\\/]+$/, '');
+  return (async () => {
+    await run(['-R', '-H', '-S', norm, '/D']);
+    await run(['-R', '-H', '-S', norm + '\\*', '/S', '/D']);
+  })();
 }
 
 /** 交给系统回收站，不做永久删除 */

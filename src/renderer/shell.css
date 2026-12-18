@@ -856,6 +856,10 @@ body.gridmode #name, body.gridmode #dirty { display: none; }
 }
 #gbar button:hover:not(:disabled) { border-color: var(--accent); }
 #gbar button:disabled { opacity: .42; cursor: default; }
+/* R57 第 8 条：多选开关开启时填色，和尺寸档选中段同一种「已打开」语言 */
+#gbar #gMulti[aria-pressed="true"] {
+  background: var(--accent); color: #fff; border-color: var(--accent);
+}
 #gbar button.iconly { width: 26px; padding: 0; font-size: 14px; line-height: 1; }
 /* 尺寸档：四段连成一个药丸，选中段填色 —— 分开的四颗按钮看不出「这是四选一」 */
 .gseg { display: inline-flex; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }

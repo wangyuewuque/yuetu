@@ -198,4 +198,13 @@ function stat() {
   return { size: slots.length, busy: slots.filter((s) => s.busy).length, queued: queue.length, broken };
 }
 
-module.exports = { ensure, run, shutdown, stat, setOnCrash };
+/** R57 第 6 条：让每个活着的 worker 松开 libvips 缓存（删除文件夹/文件前调用）。
+ *  带队列里的缩略图任务不取消，只清缓存；主进程另有退避重试兜底。 */
+function flushCaches() {
+  for (const s of slots) {
+    if (s.dead) continue;
+    try { s.w.postMessage({ flush: true }); } catch { /* worker 已退出，忽略 */ }
+  }
+}
+
+module.exports = { ensure, run, shutdown, stat, setOnCrash, flushCaches };
