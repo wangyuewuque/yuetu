@@ -13,6 +13,10 @@
 | 安装版 | `YueTu-1.1.1-x64.exe` | 91 MB | 安装时可自选安装目录与图片数据目录；支持自动更新 |
 | 免安装 | `YueTu-1.1.1-x64.zip` | 125 MB | 解压后直接双击 `阅图.exe` |
 
+直接下载：[安装版](https://github.com/wangyuewuque/yuetu/releases/download/v1.1.1/YueTu-1.1.1-x64.exe) · [免安装版](https://github.com/wangyuewuque/yuetu/releases/download/v1.1.1/YueTu-1.1.1-x64.zip)
+
+> 遇到问题或有功能建议？欢迎到 [Issues](https://github.com/wangyuewuque/yuetu/issues) 反馈。提交前请先搜索是否已有相同问题；报 bug 时请附上 Windows 版本、阅图版本、复现步骤和截图。
+
 安装步骤：
 
 1. 打开发布页，点对应文件下载。
@@ -20,6 +24,20 @@
 3. 选择安装目录与数据目录，一路下一步。
 
 **注意**：AI 抠图、AI 超分、离线 OCR 的模型不随安装包分发，首次使用某项功能时才会下载，所以刚装好找不到那几项模型是正常的。
+
+### 文件校验（SHA-256）
+
+- `YueTu-1.1.1-x64.exe`：`5058b42b8adabe69583e908780c9f1fd9017aa3eac8529afa3eb52c42185d407`
+- `YueTu-1.1.1-x64.zip`：`1da990ffc550f6e7139bb79a23811474a97b020089a78a510e447fd845fb63f8`
+
+下载后可在 PowerShell 中核对：
+
+```powershell
+Get-FileHash .\YueTu-1.1.1-x64.exe -Algorithm SHA256
+Get-FileHash .\YueTu-1.1.1-x64.zip -Algorithm SHA256
+```
+
+计算结果应与上方一致，也与 Release 页公布的 SHA-256 一致。
 
 ## 更新
 
@@ -115,6 +133,11 @@ vendor        第三方解码器（libheif、UTIF）
 fixtures      测试素材，体积大，不进仓库
 docs          需求规格书与交互方案，不进仓库
 ```
+
+## 反馈与贡献
+
+- 遇到问题或有功能建议：请到 [Issues](https://github.com/wangyuewuque/yuetu/issues) 反馈，优先使用内置的 Bug / 功能建议 / 使用问题模板。
+- 想参与改进：请先阅读 [CONTRIBUTING.md](CONTRIBUTING.md) 和 [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)。
 
 ## 许可证
 

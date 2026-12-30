@@ -1,0 +1,29 @@
+name: 使用问题
+description: 使用中遇到疑问、不确定的操作或其他问题
+title: "[疑问] "
+labels:
+  - question
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢提问！提交前请先查看 README 和已有 Issues。
+  - type: input
+    id: version
+    attributes:
+      label: 阅图版本
+      placeholder: 例如 1.1.1
+    validations:
+      required: true
+  - type: textarea
+    id: question
+    attributes:
+      label: 你的问题
+      description: 请描述你想完成的操作、遇到的困难，以及已经尝试过的方法。
+    validations:
+      required: true
+  - type: textarea
+    id: attachments
+    attributes:
+      label: 截图或补充信息
+      description: 可直接拖入截图；请给隐私内容打码。
