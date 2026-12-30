@@ -1,6 +1,1 @@
-# Issue 模板选择页配置：关闭空白 Issue，引导用户使用模板反馈
 blank_issues_enabled: false
-contact_links:
-  - name: 下载最新版本
-    url: https://github.com/wangyuewuque/yuetu/releases/latest
-    about: 获取最新安装版和免安装版
